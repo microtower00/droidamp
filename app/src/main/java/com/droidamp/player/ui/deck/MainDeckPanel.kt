@@ -419,6 +419,7 @@ fun MainDeckPanel(
               trackStyle = SliderTrackStyle.CENTER_BALANCE,
               height = sliderHeight,
               thumbWidth = 14.dp,
+              centerDetentHaptic = true,
             )
           }
         }

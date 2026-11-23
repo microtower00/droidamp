@@ -228,6 +228,7 @@ fun SettingsToggleRow(
       onClick = { onCheckedChange(!checked) },
       compact = true,
       enabled = enabled,
+      enablePressHaptic = true,
       modifier = Modifier.width(58.dp).height(28.dp),
     )
   }
@@ -273,6 +274,7 @@ fun <T> SettingsSegmentedRow(
           checked = opt.value == selected,
           onClick = { onSelect(opt.value) },
           compact = true,
+          enablePressHaptic = true,
           trailingContent =
             if (opt.isOg) {
               { OgWinampBadge() }
@@ -358,6 +360,10 @@ fun SettingsSliderRow(
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
   trackStyle: SliderTrackStyle = SliderTrackStyle.INTENSITY_RAMP,
+  stepCount: Int = 0,
+  hapticOnDetent: Boolean = false,
+  centerDetentHaptic: Boolean = false,
+  onDoubleTap: (() -> Unit)? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
   Column(
@@ -383,8 +389,12 @@ fun SettingsSliderRow(
     HorizontalHardwareSlider(
       value = value0To1.coerceIn(0f, 1f),
       onValueChange = { if (enabled) onValueChange(it) },
+      onDoubleTap = if (enabled) onDoubleTap else null,
       trackStyle = trackStyle,
       height = 24.dp,
+      stepCount = stepCount,
+      hapticOnDetent = hapticOnDetent,
+      centerDetentHaptic = centerDetentHaptic,
     )
   }
 }

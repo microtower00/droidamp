@@ -1,23 +1,34 @@
 package com.droidamp.player.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.skin.LocalDroidAmpSkin
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -29,7 +40,8 @@ enum class SliderTrackStyle {
 
 /**
  * Hardware horizontal fader for Position Seekbar, independent Winamp Volume (`0..255`),
- * and Stereo Balance (`-127..+127`), with beveled metallic thumb and recessed track.
+ * Stereo Balance (`-127..+127`), and Settings stepped/detented parameters, with magnetic
+ * notch feel, haptic ticks, and critically-damped glide on jumps.
  */
 @Composable
 fun HorizontalHardwareSlider(
@@ -42,13 +54,62 @@ fun HorizontalHardwareSlider(
   trackStyle: SliderTrackStyle = SliderTrackStyle.SEEKBAR,
   height: Dp = 24.dp,
   thumbWidth: Dp = 18.dp,
+  stepCount: Int = 0,
+  hapticOnDetent: Boolean = false,
+  centerDetentHaptic: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val haptics = LocalHapticFeedback.current
+  val motionLab = LocalMotionLab.current
+  val scope = rememberCoroutineScope()
   val latestValue by rememberUpdatedState(value)
   val latestOnChange by rememberUpdatedState(onValueChange)
   val latestOnFinished by rememberUpdatedState(onDragFinished)
   val latestOnCancelled by rememberUpdatedState(onDragCancelled)
   val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
+  val latestMotionLab by rememberUpdatedState(motionLab)
+  val latestStepCount by rememberUpdatedState(stepCount)
+
+  val visualNorm = remember { Animatable(value.coerceIn(0f, 1f)) }
+  var isFingerDragging by remember { mutableStateOf(false) }
+  var lastDetentStep by remember {
+    mutableIntStateOf(if (stepCount > 0) (value.coerceIn(0f, 1f) * stepCount).roundToInt() else -1)
+  }
+  var wasAtCenterDetent by remember { mutableStateOf(abs(value.coerceIn(0f, 1f) - 0.5f) < 0.005f) }
+
+  LaunchedEffect(value, stepCount, isFingerDragging, motionLab.reducedMotion) {
+    val clamped = value.coerceIn(0f, 1f)
+    if (stepCount > 0) {
+      val step = (clamped * stepCount).roundToInt()
+      if (step != lastDetentStep) {
+        if (lastDetentStep >= 0 && hapticOnDetent && latestMotionLab.hapticFeedbackEnabled) {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        lastDetentStep = step
+      }
+      if (!isFingerDragging) {
+        if (motionLab.reducedMotion) {
+          visualNorm.snapTo(clamped)
+        } else {
+          visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
+        }
+      }
+    } else {
+      lastDetentStep = -1
+      val atCenter = abs(clamped - 0.5f) < 0.005f
+      if (centerDetentHaptic && atCenter && !wasAtCenterDetent && isFingerDragging && latestMotionLab.hapticFeedbackEnabled) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      }
+      wasAtCenterDetent = atCenter
+      if (!isFingerDragging) {
+        if (!motionLab.reducedMotion && abs(clamped - visualNorm.value) >= 0.025f) {
+          visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
+        } else {
+          visualNorm.snapTo(clamped)
+        }
+      }
+    }
+  }
 
   Canvas(
     modifier =
@@ -68,6 +129,21 @@ fun HorizontalHardwareSlider(
             val doubleTapSlopPx = slopPx * 2f
             var isDragging = false
 
+            val applySteppedVisualDrag: (Float) -> Unit = { rawNorm ->
+              val steps = latestStepCount
+              if (steps <= 0 || latestMotionLab.reducedMotion) {
+                scope.launch { visualNorm.snapTo(rawNorm) }
+              } else {
+                val snappedNorm = ((rawNorm * steps).roundToInt() / steps.toFloat()).coerceIn(0f, 1f)
+                val maxYield = 0.35f / steps.toFloat()
+                val yieldOffset = ((rawNorm - snappedNorm) * 0.25f).coerceIn(-maxYield, maxYield)
+                val target = (snappedNorm + yieldOffset).coerceIn(0f, 1f)
+                scope.launch {
+                  visualNorm.animateTo(target, spring(dampingRatio = 0.90f, stiffness = 1900f))
+                }
+              }
+            }
+
             while (true) {
               val event = awaitPointerEvent()
               if (event.changes.count { it.pressed } >= 2) {
@@ -75,6 +151,7 @@ fun HorizontalHardwareSlider(
                   latestOnChange(preTouchValue)
                 }
                 isDragging = false
+                isFingerDragging = false
                 lastTapTimeMs = 0L
                 lastTapX = Float.NaN
                 latestOnCancelled?.invoke()
@@ -86,6 +163,7 @@ fun HorizontalHardwareSlider(
                   latestOnChange(preTouchValue)
                 }
                 isDragging = false
+                isFingerDragging = false
                 lastTapTimeMs = 0L
                 lastTapX = Float.NaN
                 latestOnCancelled?.invoke()
@@ -93,7 +171,18 @@ fun HorizontalHardwareSlider(
               }
               if (!change.pressed) {
                 if (isDragging) {
+                  isFingerDragging = false
                   latestOnFinished()
+                  val releaseTarget = latestValue.coerceIn(0f, 1f)
+                  scope.launch {
+                    if (latestMotionLab.reducedMotion) {
+                      visualNorm.snapTo(releaseTarget)
+                    } else if (latestStepCount > 0) {
+                      visualNorm.animateTo(releaseTarget, DroidAmpMotion.DetentSnapSpring)
+                    } else {
+                      visualNorm.snapTo(releaseTarget)
+                    }
+                  }
                 } else {
                   val now = System.currentTimeMillis()
                   if (
@@ -104,11 +193,17 @@ fun HorizontalHardwareSlider(
                   ) {
                     lastTapTimeMs = 0L
                     lastTapX = Float.NaN
+                    if (latestMotionLab.hapticFeedbackEnabled) {
+                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                     latestOnDoubleTap?.invoke()
                   } else {
                     lastTapTimeMs = now
                     lastTapX = change.position.x
                     val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    if ((hapticOnDetent || centerDetentHaptic) && latestMotionLab.hapticFeedbackEnabled) {
+                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                     latestOnChange(norm)
                     latestOnFinished()
                   }
@@ -125,12 +220,14 @@ fun HorizontalHardwareSlider(
               }
               if (!isDragging && abs(dx) >= slopPx * 0.4f) {
                 isDragging = true
+                isFingerDragging = true
                 lastTapTimeMs = 0L
                 lastTapX = Float.NaN
               }
               if (isDragging) {
                 change.consume()
                 val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                applySteppedVisualDrag(norm)
                 latestOnChange(norm)
               }
             }
@@ -140,7 +237,7 @@ fun HorizontalHardwareSlider(
     val thumbW = thumbWidth.toPx()
     val trackHeight = (size.height * 0.48f).coerceAtLeast(10f)
     val trackTop = (size.height - trackHeight) * 0.5f
-    val norm = value.coerceIn(0f, 1f)
+    val norm = visualNorm.value.coerceIn(0f, 1f)
 
     // Check if active `.wsz` skin supplies sprite track frames / thumb for this slider
     val spriteTrack =
@@ -240,6 +337,20 @@ fun HorizontalHardwareSlider(
         Offset(size.width, trackTop + trackHeight),
         1.5f,
       )
+      if (stepCount in 2..16) {
+        val usableW = (size.width - thumbW).coerceAtLeast(1f)
+        val halfThumb = thumbW * 0.5f
+        val tickStroke = 1.dp.toPx()
+        for (i in 0..stepCount) {
+          val tx = halfThumb + (i / stepCount.toFloat()) * usableW
+          drawLine(
+            color = skin.chassis.labelMuted.copy(alpha = 0.65f),
+            start = Offset(tx, trackTop - 2.dp.toPx()),
+            end = Offset(tx, trackTop + trackHeight + 2.dp.toPx()),
+            strokeWidth = tickStroke,
+          )
+        }
+      }
     }
 
     // Thumb cap (sprite if provided by .wsz, else beveled metallic thumb)

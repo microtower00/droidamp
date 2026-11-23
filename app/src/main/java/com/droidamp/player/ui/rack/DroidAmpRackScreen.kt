@@ -471,7 +471,6 @@ fun DroidAmpRackScreen(
       val haptics = LocalHapticFeedback.current
       val settingsBumpPx = with(density) { 160.dp.toPx() }
       var settingsPullRawPx by remember { mutableFloatStateOf(0f) }
-      var holdSettingsDuringCollapse by remember { mutableStateOf(false) }
       var panCloseFromSettings by remember { mutableStateOf(false) }
       var isUserDraggingPan by remember { mutableStateOf(false) }
       var lastObservedExpanded by remember { mutableStateOf(uiState.isSheetExpanded) }
@@ -480,7 +479,6 @@ fun DroidAmpRackScreen(
         if (!uiState.isSettingsOpen) {
           settingsPullRawPx = 0f
         } else {
-          holdSettingsDuringCollapse = false
           panCloseFromSettings = false
         }
       }
@@ -532,7 +530,6 @@ fun DroidAmpRackScreen(
 
       LaunchedEffect(uiState.isSheetExpanded, uiState.isSettingsOpen, panOffsetPx.isRunning) {
         if (!uiState.isSettingsOpen && !uiState.isSheetExpanded && !panOffsetPx.isRunning) {
-          holdSettingsDuringCollapse = false
           panCloseFromSettings = false
         }
       }
@@ -578,12 +575,10 @@ fun DroidAmpRackScreen(
           }
         val target = if (shouldExpand) maxPanPx else 0f
         if (shouldExpand) {
-          holdSettingsDuringCollapse = false
           panCloseFromSettings = false
           viewModel.expandSheetRememberedMode()
         } else {
           if (wasInSettings) {
-            holdSettingsDuringCollapse = true
             panCloseFromSettings = true
           }
           viewModel.collapseSheet()
@@ -861,13 +856,7 @@ fun DroidAmpRackScreen(
           selectedPlaylistId = uiState.selectedLibraryPlaylistId,
           libraryFeedbackBanner = uiState.libraryFeedbackBanner,
           queueFeedbackPulseCount = uiState.queueFeedbackPulseCount,
-          onToggleExpand = {
-            if (uiState.isSettingsOpen && uiState.isSheetExpanded) {
-              holdSettingsDuringCollapse = true
-              panCloseFromSettings = true
-            }
-            viewModel.toggleSheetExpanded()
-          },
+          onToggleExpand = viewModel::toggleSheetExpanded,
           onDragDelta = onStereoPanDelta,
           onDragFinished = onStereoPanFinished,
           canPullDownToCollapse = { panOffsetPx.value > 0.5f },
@@ -920,7 +909,7 @@ fun DroidAmpRackScreen(
           onMoveTracksStep = viewModel::movePlaylistTracksStep,
           queueTapAction = appPreferences.queueTapAction,
           hapticFeedbackEnabled = appPreferences.hapticFeedbackEnabled,
-          isSettingsOpen = uiState.isSettingsOpen || holdSettingsDuringCollapse,
+          isSettingsOpen = uiState.isSettingsOpen,
           isExitingSettingsArmed = isPullingPastSettingsBump,
           onOpenSettings = viewModel::openSettings,
           settingsContent = { renderSettingsHost() },

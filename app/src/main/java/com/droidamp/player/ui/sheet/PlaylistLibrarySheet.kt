@@ -154,6 +154,27 @@ fun UnifiedQueueLibraryPanel(
   val skin = LocalDroidAmpSkin.current
   val motionLab = LocalMotionLab.current
   val scope = rememberCoroutineScope()
+  val settingsSlideProgress = remember { Animatable(if (isSettingsOpen) 1f else 0f) }
+  var renderSettingsLayer by remember { mutableStateOf(isSettingsOpen) }
+
+  LaunchedEffect(isSettingsOpen, motionLab.reducedMotion) {
+    if (isSettingsOpen) {
+      renderSettingsLayer = true
+      if (motionLab.reducedMotion) {
+        settingsSlideProgress.snapTo(1f)
+      } else {
+        settingsSlideProgress.animateTo(1f, DroidAmpMotion.SettingsOpenFloatSpec)
+      }
+    } else {
+      if (motionLab.reducedMotion) {
+        settingsSlideProgress.snapTo(0f)
+      } else {
+        settingsSlideProgress.animateTo(0f, DroidAmpMotion.SettingsCloseFloatSpec)
+      }
+      renderSettingsLayer = false
+    }
+  }
+
   val pagerState =
     rememberPagerState(
       initialPage = if (sheetMode == SheetMode.PLAYLIST) 0 else 1,
@@ -173,7 +194,11 @@ fun UnifiedQueueLibraryPanel(
   LaunchedEffect(sheetMode) {
     val targetPage = if (sheetMode == SheetMode.PLAYLIST) 0 else 1
     if (pagerState.currentPage != targetPage) {
-      pagerState.animateScrollToPage(targetPage)
+      if (isSettingsOpen || renderSettingsLayer) {
+        pagerState.scrollToPage(targetPage)
+      } else {
+        pagerState.animateScrollToPage(targetPage)
+      }
     }
   }
 
@@ -343,29 +368,17 @@ fun UnifiedQueueLibraryPanel(
                 }
               },
         ) {
-          val settingsSlideProgress = remember { Animatable(if (isSettingsOpen) 1f else 0f) }
-          LaunchedEffect(isSettingsOpen, isExpanded, motionLab.reducedMotion) {
-            val target = if (isSettingsOpen) 1f else 0f
-            when {
-              motionLab.reducedMotion -> settingsSlideProgress.snapTo(target)
-              isSettingsOpen -> settingsSlideProgress.animateTo(1f, DroidAmpMotion.SettingsOpenFloatSpec)
-              !isExpanded -> settingsSlideProgress.snapTo(0f)
-              else -> settingsSlideProgress.animateTo(0f, DroidAmpMotion.SettingsCloseFloatSpec)
-            }
-          }
           // Always-live, always-scrollable HorizontalPager: Page 0 = QUEUE, Page 1 = LIBRARY
           HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !isSettingsOpen && settingsSlideProgress.value < 0.01f,
+            userScrollEnabled = !isSettingsOpen && !renderSettingsLayer,
             flingBehavior = PagerDefaults.flingBehavior(state = pagerState, snapPositionalThreshold = 0.22f),
             modifier =
               Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                   val p = settingsSlideProgress.value
-                  if (p > 0.0001f) {
-                    translationX = -size.width * p
-                  }
+                  translationX = if (p > 0.0001f) -size.width * p else 0f
                 }
                 .then(if (isSettingsOpen) Modifier.semantics { hideFromAccessibility() } else Modifier),
           ) { page ->
@@ -448,7 +461,7 @@ fun UnifiedQueueLibraryPanel(
             }
           }
 
-          if (isSettingsOpen || settingsSlideProgress.value > 0.001f) {
+          if (renderSettingsLayer) {
             Box(
               modifier =
                 Modifier
@@ -478,8 +491,11 @@ fun UnifiedQueueLibraryPanel(
             label = queueLabel,
             checked = (!isSettingsOpen && activePagerTab == 0) || queueTabFlashing,
             onClick = {
+              val wasInSettings = isSettingsOpen || renderSettingsLayer
               onSwitchSheetMode(SheetMode.PLAYLIST)
-              scope.launch { pagerState.animateScrollToPage(0) }
+              scope.launch {
+                if (wasInSettings) pagerState.scrollToPage(0) else pagerState.animateScrollToPage(0)
+              }
             },
             spriteOff = skin.sprites.mobileTabQueueOff,
             spriteOn = skin.sprites.mobileTabQueueOn,
@@ -490,8 +506,11 @@ fun UnifiedQueueLibraryPanel(
             label = "LIBRARY",
             checked = !isSettingsOpen && activePagerTab == 1,
             onClick = {
+              val wasInSettings = isSettingsOpen || renderSettingsLayer
               onSwitchSheetMode(SheetMode.LIBRARY)
-              scope.launch { pagerState.animateScrollToPage(1) }
+              scope.launch {
+                if (wasInSettings) pagerState.scrollToPage(1) else pagerState.animateScrollToPage(1)
+              }
             },
             spriteOff = skin.sprites.mobileTabLibraryOff,
             spriteOn = skin.sprites.mobileTabLibraryOn,

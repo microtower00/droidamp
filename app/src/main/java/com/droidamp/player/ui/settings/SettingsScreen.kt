@@ -136,7 +136,8 @@ fun SettingsScreen(
         )
         SettingsDivider()
         SettingsSegmentedRow(
-          title = "Queue Tap Action",
+          title = "Play Track in Queue",
+          subtitle = "Double-Tap selects first and plays on second tap; Single-Tap plays immediately.",
           options =
             listOf(
               SegmentedOption(QueueTapAction.DOUBLE_TAP, "Double-Tap", isOg = true),
@@ -256,7 +257,7 @@ fun SettingsScreen(
 
       SettingsSectionHeader(title = "AUDIO & PLAYBACK")
       SettingsCardWell {
-        SettingsRadioGroup(
+        SettingsSegmentedRow(
           title = "Track Transition",
           options =
             listOf(
@@ -272,10 +273,10 @@ fun SettingsScreen(
           visible = appPreferences.trackTransitionMode == TrackTransitionMode.CROSSFADE,
         ) {
           SettingsDivider()
-          val secRange =
+          val crossfadeSteps =
             (AppPreferences.MAX_CROSSFADE_DURATION_SEC - AppPreferences.MIN_CROSSFADE_DURATION_SEC)
               .coerceAtLeast(1)
-              .toFloat()
+          val secRange = crossfadeSteps.toFloat()
           val norm =
             (appPreferences.crossfadeDurationSec - AppPreferences.MIN_CROSSFADE_DURATION_SEC)
               .toFloat() / secRange
@@ -283,6 +284,8 @@ fun SettingsScreen(
             title = "Crossfade Duration",
             valueLabel = "${appPreferences.crossfadeDurationSec}s",
             value0To1 = norm,
+            stepCount = crossfadeSteps,
+            hapticOnDetent = true,
             onValueChange = { frac ->
               val sec =
                 (AppPreferences.MIN_CROSSFADE_DURATION_SEC + (frac * secRange).roundToInt())
@@ -316,6 +319,10 @@ fun SettingsScreen(
             valueLabel = "%+.1f dB".format(clampedDb),
             value0To1 = normPreamp,
             trackStyle = SliderTrackStyle.CENTER_BALANCE,
+            stepCount = 48,
+            hapticOnDetent = true,
+            centerDetentHaptic = true,
+            onDoubleTap = { onSetReplayGainPreampDb(0f) },
             onValueChange = { frac ->
               val snappedHalf = (((frac * 24f - 12f) * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
               onSetReplayGainPreampDb(snappedHalf)
