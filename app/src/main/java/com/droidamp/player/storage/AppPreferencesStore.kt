@@ -58,43 +58,8 @@ enum class AudioBufferMode {
 }
 
 /**
- * Developer Motion Lab switches gating the P0/P1 Motion Quick Wins (`M1`–`M5`)
- * so each micro-interaction can be toggled independently on-device and screenshot-locked.
- */
-data class MotionLabConfig(
-  val queueReorderMotion: Boolean = true,
-  val rackPanVelocitySync: Boolean = true,
-  val settingsExitDetentMotion: Boolean = true,
-  val spatialNavTransitions: Boolean = true,
-  val tactileSwitchesAndLeds: Boolean = true,
-) {
-  val enabledCount: Int
-    get() =
-      listOf(
-        queueReorderMotion,
-        rackPanVelocitySync,
-        settingsExitDetentMotion,
-        spatialNavTransitions,
-        tactileSwitchesAndLeds,
-      ).count { it }
-
-  companion object {
-    const val TOTAL_QUICK_WINS = 5
-
-    fun all(enabled: Boolean): MotionLabConfig =
-      MotionLabConfig(
-        queueReorderMotion = enabled,
-        rackPanVelocitySync = enabled,
-        settingsExitDetentMotion = enabled,
-        spatialNavTransitions = enabled,
-        tactileSwitchesAndLeds = enabled,
-      )
-  }
-}
-
-/**
  * Milestone 6 application preferences (`ADR-029`), covering Phone & Controls,
- * Audio & Playback transitions, Audio Buffer latency, Startup Volume, and Motion Lab flags.
+ * Audio & Playback transitions, Audio Buffer latency, and Startup Volume.
  */
 data class AppPreferences(
   val volumeKeyMode: VolumeKeyMode = VolumeKeyMode.SYNC_SYSTEM,
@@ -103,11 +68,11 @@ data class AppPreferences(
   val keepScreenOnMode: KeepScreenOnMode = KeepScreenOnMode.OFF,
   val queueTapAction: QueueTapAction = QueueTapAction.DOUBLE_TAP,
   val hapticFeedbackEnabled: Boolean = true,
+  val deckGesturesEnabled: Boolean = true,
   val trackTransitionMode: TrackTransitionMode = TrackTransitionMode.GAPLESS,
   val crossfadeDurationSec: Int = DEFAULT_CROSSFADE_DURATION_SEC,
   val startupVolumeMode: StartupVolumeMode = StartupVolumeMode.REMEMBER_LAST,
   val audioBufferMode: AudioBufferMode = AudioBufferMode.LOW_LATENCY,
-  val motionLab: MotionLabConfig = MotionLabConfig(),
 ) {
   fun sanitized(): AppPreferences =
     copy(
@@ -203,15 +168,11 @@ class AppPreferencesStore(
       prefs[KEY_KEEP_SCREEN_ON_MODE] = safe.keepScreenOnMode.name
       prefs[KEY_QUEUE_TAP_ACTION] = safe.queueTapAction.name
       prefs[KEY_HAPTIC_FEEDBACK_ENABLED] = safe.hapticFeedbackEnabled
+      prefs[KEY_DECK_GESTURES_ENABLED] = safe.deckGesturesEnabled
       prefs[KEY_TRACK_TRANSITION_MODE] = safe.trackTransitionMode.name
       prefs[KEY_CROSSFADE_DURATION_SEC] = safe.crossfadeDurationSec
       prefs[KEY_STARTUP_VOLUME_MODE] = safe.startupVolumeMode.name
       prefs[KEY_AUDIO_BUFFER_MODE] = safe.audioBufferMode.name
-      prefs[KEY_MOTION_QUEUE_REORDER] = safe.motionLab.queueReorderMotion
-      prefs[KEY_MOTION_RACK_PAN_VELOCITY] = safe.motionLab.rackPanVelocitySync
-      prefs[KEY_MOTION_SETTINGS_DETENT] = safe.motionLab.settingsExitDetentMotion
-      prefs[KEY_MOTION_SPATIAL_NAV] = safe.motionLab.spatialNavTransitions
-      prefs[KEY_MOTION_TACTILE_SWITCHES] = safe.motionLab.tactileSwitchesAndLeds
     }
   }
 
@@ -239,6 +200,8 @@ class AppPreferencesStore(
       queueTapAction = parseEnumOrDefault(prefs[KEY_QUEUE_TAP_ACTION], defaultPrefs.queueTapAction),
       hapticFeedbackEnabled =
         prefs[KEY_HAPTIC_FEEDBACK_ENABLED] ?: defaultPrefs.hapticFeedbackEnabled,
+      deckGesturesEnabled =
+        prefs[KEY_DECK_GESTURES_ENABLED] ?: defaultPrefs.deckGesturesEnabled,
       trackTransitionMode =
         parseEnumOrDefault(prefs[KEY_TRACK_TRANSITION_MODE], defaultPrefs.trackTransitionMode),
       crossfadeDurationSec =
@@ -250,19 +213,6 @@ class AppPreferencesStore(
         parseEnumOrDefault(prefs[KEY_STARTUP_VOLUME_MODE], defaultPrefs.startupVolumeMode),
       audioBufferMode =
         parseEnumOrDefault(prefs[KEY_AUDIO_BUFFER_MODE], defaultPrefs.audioBufferMode),
-      motionLab =
-        MotionLabConfig(
-          queueReorderMotion =
-            prefs[KEY_MOTION_QUEUE_REORDER] ?: defaultPrefs.motionLab.queueReorderMotion,
-          rackPanVelocitySync =
-            prefs[KEY_MOTION_RACK_PAN_VELOCITY] ?: defaultPrefs.motionLab.rackPanVelocitySync,
-          settingsExitDetentMotion =
-            prefs[KEY_MOTION_SETTINGS_DETENT] ?: defaultPrefs.motionLab.settingsExitDetentMotion,
-          spatialNavTransitions =
-            prefs[KEY_MOTION_SPATIAL_NAV] ?: defaultPrefs.motionLab.spatialNavTransitions,
-          tactileSwitchesAndLeds =
-            prefs[KEY_MOTION_TACTILE_SWITCHES] ?: defaultPrefs.motionLab.tactileSwitchesAndLeds,
-        ),
     ).sanitized()
   }
 
@@ -284,15 +234,11 @@ class AppPreferencesStore(
     private val KEY_KEEP_SCREEN_ON_MODE = stringPreferencesKey("app_keep_screen_on_mode")
     private val KEY_QUEUE_TAP_ACTION = stringPreferencesKey("app_queue_tap_action")
     private val KEY_HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("app_haptic_feedback_enabled")
+    private val KEY_DECK_GESTURES_ENABLED = booleanPreferencesKey("app_deck_gestures_enabled")
     private val KEY_TRACK_TRANSITION_MODE = stringPreferencesKey("app_track_transition_mode")
     private val KEY_CROSSFADE_DURATION_SEC = intPreferencesKey("app_crossfade_duration_sec")
     private val KEY_STARTUP_VOLUME_MODE = stringPreferencesKey("app_startup_volume_mode")
     private val KEY_AUDIO_BUFFER_MODE = stringPreferencesKey("app_audio_buffer_mode")
-    private val KEY_MOTION_QUEUE_REORDER = booleanPreferencesKey("motion_lab_queue_reorder")
-    private val KEY_MOTION_RACK_PAN_VELOCITY = booleanPreferencesKey("motion_lab_rack_pan_velocity")
-    private val KEY_MOTION_SETTINGS_DETENT = booleanPreferencesKey("motion_lab_settings_detent")
-    private val KEY_MOTION_SPATIAL_NAV = booleanPreferencesKey("motion_lab_spatial_nav")
-    private val KEY_MOTION_TACTILE_SWITCHES = booleanPreferencesKey("motion_lab_tactile_switches_leds")
 
     private val Context.appPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
       name = PREFS_NAME,

@@ -128,6 +128,7 @@ fun EqualizerPanel(
 
   val latestPreampChange by rememberUpdatedState(onPreampChange)
   val latestBandChange by rememberUpdatedState(onBandChange)
+  val latestEqState by rememberUpdatedState(eqState)
 
   fun attemptInlineSave() {
     val trimmed = draftPresetName.trim()
@@ -150,12 +151,12 @@ fun EqualizerPanel(
       )
 
       Column(
-        modifier = Modifier.fillMaxWidth().padding(skin.metrics.panelPadding),
+        modifier = Modifier.fillMaxWidth().padding(vertical = skin.metrics.panelPadding),
         verticalArrangement = Arrangement.spacedBy(5.dp),
       ) {
         // Top strip: Inline VFD preset naming bar OR [ON] [AUTO] [VFD Spline Curve] [PRESETS]
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = skin.metrics.panelPadding),
           horizontalArrangement = Arrangement.spacedBy(5.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -358,247 +359,318 @@ fun EqualizerPanel(
         }
 
         // Slider Bank: Isolated PREAMP + etched physical gap + 10-band curve-drawable bank.
-        // Protected by systemGestureExclusion() + horizontal inset so edge drags never trigger Android Back (ADR-021).
-        Row(
+        // Wrapped in a full-bleed `0px..screenWidth` exclusion zone + 24dp rack-ear cheeks on both
+        // sides so edge drags near PREAMP & 16K never trigger Android's predictive Back gesture (ADR-021).
+        Box(
           modifier =
             Modifier
               .fillMaxWidth()
-              .height(sliderBankHeight)
-              .systemGestureExclusion()
-              .padding(horizontal = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
+              .height(sliderBankHeight + 6.dp)
+              .systemGestureExclusion(),
+          contentAlignment = Alignment.Center,
         ) {
-          // Left: Isolated PREAMP column
-          Column(
-            modifier = Modifier.width(34.dp).fillMaxHeight(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .weight(1f)
-                  .fillMaxWidth()
-                  .pointerInput(Unit) {
-                    var lastTapUpMs = 0L
-                    awaitEachGesture {
-                      val down = awaitFirstDown(requireUnconsumed = false)
-                      down.consume()
-                      val downPos = down.position
-                      var maxMoveSq = 0f
-                      val slopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
-                      val update = { y: Float ->
-                        val norm = 1f - (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val db = snapHalfDb(WinampEqSpec.MIN_DB + norm * 24f)
-                        latestPreampChange(db)
-                        activeDragReadout = "PREAMP ${formatSignedDb(db)}"
-                      }
-                      update(down.position.y)
-                      while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        val dx = change.position.x - downPos.x
-                        val dy = change.position.y - downPos.y
-                        val moveSq = dx * dx + dy * dy
-                        if (moveSq > maxMoveSq) {
-                          maxMoveSq = moveSq
-                        }
-                        if (!change.pressed) {
-                          if (maxMoveSq <= slopSq) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastTapUpMs <= viewConfiguration.doubleTapTimeoutMillis) {
-                              lastTapUpMs = 0L
-                              latestPreampChange(0f)
-                              activeDragReadout = null
-                              tapResetReadout = "PREAMP +0.0DB"
-                              tapResetSeq++
-                            } else {
-                              lastTapUpMs = now
-                              activeDragReadout = null
-                            }
-                          } else {
-                            lastTapUpMs = 0L
-                            activeDragReadout = null
-                          }
-                          break
-                        }
-                        change.consume()
-                        update(change.position.y)
-                      }
-                    }
-                  },
-            ) {
-              Canvas(modifier = Modifier.fillMaxSize()) {
-                drawVerticalEqTrackAndThumb(
-                  skin = skin,
-                  db = eqState.preampDb,
-                  enabled = eqState.enabled,
-                  left = 0f,
-                  width = size.width,
-                  height = size.height,
-                )
-              }
-            }
-            Spacer(Modifier.height(3.dp))
-            HardwareText(text = "PRE", color = skin.chassis.labelText)
-          }
-
-          // Physical etched gap + dB scale ticks separating PREAMP from the 10 frequency bands (ADR-005)
-          Column(
+          Row(
             modifier =
               Modifier
-                .width(skin.metrics.preampGap + 18.dp)
-                .fillMaxHeight()
-                .padding(bottom = 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .fillMaxWidth()
+                .height(sliderBankHeight),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            HardwareText(text = "+12", color = skin.chassis.labelMuted)
-            Box(
-              modifier =
-                Modifier
-                  .width(2.dp)
-                  .height(14.dp)
-                  .background(skin.chassis.divider),
-            )
-            HardwareText(text = "0 dB", color = skin.chassis.labelMuted)
-            Box(
-              modifier =
-                Modifier
-                  .width(2.dp)
-                  .height(14.dp)
-                  .background(skin.chassis.divider),
-            )
-            HardwareText(text = "-12", color = skin.chassis.labelMuted)
-          }
+            EqEdgeSafeCheek(skin = skin, modifier = Modifier.width(24.dp).fillMaxHeight())
 
-          // Right: 10-band horizontal curve-drawable bank (`60Hz`..`16kHz`)
-          Column(
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .weight(1f)
-                  .fillMaxWidth()
-                  .pointerInput(Unit) {
-                    var lastTapUpMs = 0L
-                    var lastTapBand = -1
-                    awaitEachGesture {
-                      val down = awaitFirstDown(requireUnconsumed = false)
-                      down.consume()
-                      val downPos = down.position
-                      val downBand =
-                        (downPos.x / (size.width.coerceAtLeast(1) / WinampEqSpec.BAND_COUNT.toFloat()))
-                          .toInt()
-                          .coerceIn(0, WinampEqSpec.BAND_COUNT - 1)
-                      var maxMoveSq = 0f
-                      val slopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
-                      var lastBand = -1
-                      var lastDb = 0f
-
-                      val applyPoint = { x: Float, y: Float ->
-                        val colWidth = size.width.coerceAtLeast(1) / WinampEqSpec.BAND_COUNT.toFloat()
-                        val bandIdx = (x / colWidth).toInt().coerceIn(0, WinampEqSpec.BAND_COUNT - 1)
-                        val norm = 1f - (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val db = snapHalfDb(WinampEqSpec.MIN_DB + norm * 24f)
-
-                        // Interpolate intermediate bands during fast horizontal curve drawing
-                        if (lastBand in 0 until WinampEqSpec.BAND_COUNT && kotlin.math.abs(bandIdx - lastBand) > 1) {
-                          val step = if (bandIdx > lastBand) 1 else -1
-                          val totalSteps = kotlin.math.abs(bandIdx - lastBand)
-                          var idx = lastBand + step
-                          var stepCount = 1
-                          while (idx != bandIdx) {
-                            val t = stepCount.toFloat() / totalSteps
-                            val interp = snapHalfDb(lastDb + (db - lastDb) * t)
-                            latestBandChange(idx, interp)
-                            idx += step
-                            stepCount++
+            // Left: Isolated PREAMP column
+            Column(
+              modifier = Modifier.width(30.dp).fillMaxHeight(),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Box(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                      var lastTapUpMs = 0L
+                      awaitEachGesture {
+                        val preTouchPreamp = latestEqState.preampDb
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.isConsumed) return@awaitEachGesture
+                        val downTimeMs = System.currentTimeMillis()
+                        down.consume()
+                        val downPos = down.position
+                        var maxMoveSq = 0f
+                        val slopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                        val update = { y: Float ->
+                          val norm = 1f - (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                          val db = snapHalfDb(WinampEqSpec.MIN_DB + norm * 24f)
+                          latestPreampChange(db)
+                          activeDragReadout = "PREAMP ${formatSignedDb(db)}"
+                        }
+                        update(down.position.y)
+                        while (true) {
+                          val event = awaitPointerEvent()
+                          val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                          if (event.changes.count { it.pressed } >= 2 || change.isConsumed) {
+                            if (System.currentTimeMillis() - downTimeMs <= 180L) {
+                              latestPreampChange(preTouchPreamp)
+                            }
+                            lastTapUpMs = 0L
+                            activeDragReadout = null
+                            break
                           }
-                        }
-
-                        latestBandChange(bandIdx, db)
-                        lastBand = bandIdx
-                        lastDb = db
-                        activeDragReadout = "${WinampEqSpec.BAND_READOUT_LABELS[bandIdx]} ${formatSignedDb(db)}"
-                      }
-
-                      applyPoint(down.position.x, down.position.y)
-                      while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        val dx = change.position.x - downPos.x
-                        val dy = change.position.y - downPos.y
-                        val moveSq = dx * dx + dy * dy
-                        if (moveSq > maxMoveSq) {
-                          maxMoveSq = moveSq
-                        }
-                        if (!change.pressed) {
-                          if (maxMoveSq <= slopSq) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastTapUpMs <= viewConfiguration.doubleTapTimeoutMillis && lastTapBand == downBand) {
-                              lastTapUpMs = 0L
-                              lastTapBand = -1
-                              latestBandChange(downBand, 0f)
-                              activeDragReadout = null
-                              tapResetReadout = "${WinampEqSpec.BAND_READOUT_LABELS[downBand]} +0.0DB"
-                              tapResetSeq++
+                          val dx = change.position.x - downPos.x
+                          val dy = change.position.y - downPos.y
+                          val moveSq = dx * dx + dy * dy
+                          if (moveSq > maxMoveSq) {
+                            maxMoveSq = moveSq
+                          }
+                          if (!change.pressed) {
+                            if (maxMoveSq <= slopSq) {
+                              val now = System.currentTimeMillis()
+                              if (now - lastTapUpMs <= viewConfiguration.doubleTapTimeoutMillis) {
+                                lastTapUpMs = 0L
+                                latestPreampChange(0f)
+                                activeDragReadout = null
+                                tapResetReadout = "PREAMP +0.0DB"
+                                tapResetSeq++
+                              } else {
+                                lastTapUpMs = now
+                                activeDragReadout = null
+                              }
                             } else {
-                              lastTapUpMs = now
-                              lastTapBand = downBand
+                              lastTapUpMs = 0L
                               activeDragReadout = null
                             }
-                          } else {
+                            break
+                          }
+                          change.consume()
+                          update(change.position.y)
+                        }
+                      }
+                    },
+              ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                  drawVerticalEqTrackAndThumb(
+                    skin = skin,
+                    db = eqState.preampDb,
+                    enabled = eqState.enabled,
+                    left = 0f,
+                    width = size.width,
+                    height = size.height,
+                  )
+                }
+              }
+              Spacer(Modifier.height(3.dp))
+              HardwareText(text = "PRE", color = skin.chassis.labelText)
+            }
+
+            // Physical etched gap + dB scale ticks separating PREAMP from the 10 frequency bands (ADR-005)
+            Column(
+              modifier =
+                Modifier
+                  .width(skin.metrics.preampGap + 14.dp)
+                  .fillMaxHeight()
+                  .padding(bottom = 14.dp),
+              verticalArrangement = Arrangement.SpaceBetween,
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              HardwareText(text = "+12", color = skin.chassis.labelMuted)
+              Box(
+                modifier =
+                  Modifier
+                    .width(2.dp)
+                    .height(14.dp)
+                    .background(skin.chassis.divider),
+              )
+              HardwareText(text = "0 dB", color = skin.chassis.labelMuted)
+              Box(
+                modifier =
+                  Modifier
+                    .width(2.dp)
+                    .height(14.dp)
+                    .background(skin.chassis.divider),
+              )
+              HardwareText(text = "-12", color = skin.chassis.labelMuted)
+            }
+
+            // Right: 10-band horizontal curve-drawable bank (`60Hz`..`16kHz`)
+            Column(
+              modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+              Box(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                      var lastTapUpMs = 0L
+                      var lastTapBand = -1
+                      awaitEachGesture {
+                        val preTouchBands = latestEqState.bandsDb.toList()
+                        val modifiedBands = HashSet<Int>()
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.isConsumed) return@awaitEachGesture
+                        val downTimeMs = System.currentTimeMillis()
+                        down.consume()
+                        val downPos = down.position
+                        val downBand =
+                          (downPos.x / (size.width.coerceAtLeast(1) / WinampEqSpec.BAND_COUNT.toFloat()))
+                            .toInt()
+                            .coerceIn(0, WinampEqSpec.BAND_COUNT - 1)
+                        var maxMoveSq = 0f
+                        val slopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                        var lastBand = -1
+                        var lastDb = 0f
+
+                        val applyPoint = { x: Float, y: Float ->
+                          val colWidth = size.width.coerceAtLeast(1) / WinampEqSpec.BAND_COUNT.toFloat()
+                          val bandIdx = (x / colWidth).toInt().coerceIn(0, WinampEqSpec.BAND_COUNT - 1)
+                          val norm = 1f - (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                          val db = snapHalfDb(WinampEqSpec.MIN_DB + norm * 24f)
+
+                          // Interpolate intermediate bands during fast horizontal curve drawing
+                          if (lastBand in 0 until WinampEqSpec.BAND_COUNT && kotlin.math.abs(bandIdx - lastBand) > 1) {
+                            val step = if (bandIdx > lastBand) 1 else -1
+                            val totalSteps = kotlin.math.abs(bandIdx - lastBand)
+                            var idx = lastBand + step
+                            var stepCount = 1
+                            while (idx != bandIdx) {
+                              val t = stepCount.toFloat() / totalSteps
+                              val interp = snapHalfDb(lastDb + (db - lastDb) * t)
+                              modifiedBands.add(idx)
+                              latestBandChange(idx, interp)
+                              idx += step
+                              stepCount++
+                            }
+                          }
+
+                          modifiedBands.add(bandIdx)
+                          latestBandChange(bandIdx, db)
+                          lastBand = bandIdx
+                          lastDb = db
+                          activeDragReadout = "${WinampEqSpec.BAND_READOUT_LABELS[bandIdx]} ${formatSignedDb(db)}"
+                        }
+
+                        applyPoint(down.position.x, down.position.y)
+                        while (true) {
+                          val event = awaitPointerEvent()
+                          val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                          if (event.changes.count { it.pressed } >= 2 || change.isConsumed) {
+                            if (System.currentTimeMillis() - downTimeMs <= 180L) {
+                              modifiedBands.forEach { idx ->
+                                preTouchBands.getOrNull(idx)?.let { prev -> latestBandChange(idx, prev) }
+                              }
+                            }
                             lastTapUpMs = 0L
                             lastTapBand = -1
                             activeDragReadout = null
+                            break
                           }
-                          break
+                          val dx = change.position.x - downPos.x
+                          val dy = change.position.y - downPos.y
+                          val moveSq = dx * dx + dy * dy
+                          if (moveSq > maxMoveSq) {
+                            maxMoveSq = moveSq
+                          }
+                          if (!change.pressed) {
+                            if (maxMoveSq <= slopSq) {
+                              val now = System.currentTimeMillis()
+                              if (now - lastTapUpMs <= viewConfiguration.doubleTapTimeoutMillis && lastTapBand == downBand) {
+                                lastTapUpMs = 0L
+                                lastTapBand = -1
+                                latestBandChange(downBand, 0f)
+                                activeDragReadout = null
+                                tapResetReadout = "${WinampEqSpec.BAND_READOUT_LABELS[downBand]} +0.0DB"
+                                tapResetSeq++
+                              } else {
+                                lastTapUpMs = now
+                                lastTapBand = downBand
+                                activeDragReadout = null
+                              }
+                            } else {
+                              lastTapUpMs = 0L
+                              lastTapBand = -1
+                              activeDragReadout = null
+                            }
+                            break
+                          }
+                          change.consume()
+                          applyPoint(change.position.x, change.position.y)
                         }
-                        change.consume()
-                        applyPoint(change.position.x, change.position.y)
                       }
-                    }
-                  },
-            ) {
-              Canvas(modifier = Modifier.fillMaxSize()) {
-                val colWidth = size.width / WinampEqSpec.BAND_COUNT.toFloat()
-                // Subtle 0dB reference hairline across the 10-band well
-                drawLine(
-                  color = skin.vfd.eqCurveZeroLine,
-                  start = Offset(0f, size.height * 0.5f),
-                  end = Offset(size.width, size.height * 0.5f),
-                  strokeWidth = 1f,
-                )
-                for (i in 0 until WinampEqSpec.BAND_COUNT) {
-                  drawVerticalEqTrackAndThumb(
-                    skin = skin,
-                    db = eqState.bandsDb[i],
-                    enabled = eqState.enabled,
-                    left = i * colWidth,
-                    width = colWidth,
-                    height = size.height,
+                    },
+              ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                  val colWidth = size.width / WinampEqSpec.BAND_COUNT.toFloat()
+                  // Subtle 0dB reference hairline across the 10-band well
+                  drawLine(
+                    color = skin.vfd.eqCurveZeroLine,
+                    start = Offset(0f, size.height * 0.5f),
+                    end = Offset(size.width, size.height * 0.5f),
+                    strokeWidth = 1f,
+                  )
+                  for (i in 0 until WinampEqSpec.BAND_COUNT) {
+                    drawVerticalEqTrackAndThumb(
+                      skin = skin,
+                      db = eqState.bandsDb[i],
+                      enabled = eqState.enabled,
+                      left = i * colWidth,
+                      width = colWidth,
+                      height = size.height,
+                    )
+                  }
+                }
+              }
+
+              Spacer(Modifier.height(3.dp))
+              Row(modifier = Modifier.fillMaxWidth()) {
+                WinampEqSpec.BAND_LABELS.forEach { freqLabel ->
+                  Text(
+                    text = freqLabel,
+                    style = skin.typography.microLabel,
+                    color = skin.chassis.labelText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
                   )
                 }
               }
             }
 
-            Spacer(Modifier.height(3.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-              WinampEqSpec.BAND_LABELS.forEach { freqLabel ->
-                Text(
-                  text = freqLabel,
-                  style = skin.typography.microLabel,
-                  color = skin.chassis.labelText,
-                  textAlign = TextAlign.Center,
-                  maxLines = 1,
-                  modifier = Modifier.weight(1f),
-                )
-              }
-            }
+            EqEdgeSafeCheek(skin = skin, modifier = Modifier.width(24.dp).fillMaxHeight())
           }
         }
       }
+    }
+  }
+}
+
+/**
+ * Milled rack-ear side guard adding 24.dp physical clearance inside Android's system-back
+ * edge zone around `PREAMP` (left) and `16K` (right) while remaining inside full-bleed exclusion.
+ */
+@Composable
+private fun EqEdgeSafeCheek(
+  skin: DroidAmpSkin,
+  modifier: Modifier = Modifier,
+) {
+  Canvas(modifier = modifier.padding(bottom = 14.dp, start = 5.dp, end = 5.dp, top = 4.dp)) {
+    drawRect(color = skin.chassis.panelSurfaceAlt)
+    val ribStep = 4.dp.toPx().coerceAtLeast(3f)
+    var y = 3.dp.toPx()
+    while (y < size.height - 3.dp.toPx()) {
+      drawLine(
+        color = skin.bevel.shadowInner.copy(alpha = 0.65f),
+        start = Offset(2f, y),
+        end = Offset(size.width - 2f, y),
+        strokeWidth = 1f,
+      )
+      drawLine(
+        color = skin.bevel.highlightInner.copy(alpha = 0.40f),
+        start = Offset(2f, y + 1f),
+        end = Offset(size.width - 2f, y + 1f),
+        strokeWidth = 1f,
+      )
+      y += ribStep
     }
   }
 }

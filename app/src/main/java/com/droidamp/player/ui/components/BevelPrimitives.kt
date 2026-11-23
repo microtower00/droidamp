@@ -1,15 +1,9 @@
 package com.droidamp.player.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -311,7 +305,6 @@ fun ChassisTitleBar(
   modifier: Modifier = Modifier,
   showDragGrip: Boolean = false,
   customSprite: ImageBitmap? = null,
-  animateTitleChange: Boolean = false,
   leadingContent: @Composable (() -> Unit)? = null,
   trailingContent: @Composable (() -> Unit)? = null,
 ) {
@@ -385,32 +378,13 @@ fun ChassisTitleBar(
             .background(skin.chassis.titleBarStripeLight.copy(alpha = 0.7f)),
       )
     }
-    if (animateTitleChange) {
-      AnimatedContent(
-        targetState = title.uppercase(),
-        label = "chassisTitleSwap",
-        transitionSpec = {
-          (slideInVertically(tween(90)) { it / 2 } + fadeIn(tween(90))) togetherWith
-            (slideOutVertically(tween(80)) { -it / 2 } + fadeOut(tween(70)))
-        },
-      ) { animatedTitle ->
-        Text(
-          text = animatedTitle,
-          style = skin.typography.titleBar,
-          color = skin.chassis.titleBarText,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    } else {
-      Text(
-        text = title.uppercase(),
-        style = skin.typography.titleBar,
-        color = skin.chassis.titleBarText,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
+    Text(
+      text = title.uppercase(),
+      style = skin.typography.titleBar,
+      color = skin.chassis.titleBarText,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
     TitleBarStripes(skin = skin, modifier = Modifier.weight(1f))
     if (trailingContent != null) {
       trailingContent()
@@ -606,16 +580,18 @@ fun BeveledIconButton(
   glyphSize: Dp = 14.dp,
   contentPadding: PaddingValues = PaddingValues(0.dp),
   enablePressHaptic: Boolean = false,
+  forcePressed: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val effectivelyPressed = isPressed || forcePressed
   val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
   val spriteNormal = skin.sprites.transportNormal[icon]
   val spritePressed = skin.sprites.transportPressed[icon] ?: spriteNormal
 
   if (spriteNormal != null) {
-    val activeSprite = if (isPressed || highlighted) spritePressed else spriteNormal
+    val activeSprite = if (effectivelyPressed || highlighted) spritePressed else spriteNormal
     Box(
       modifier =
         modifier
@@ -639,8 +615,8 @@ fun BeveledIconButton(
   Box(
     modifier =
       modifier
-        .skinClippedBackground(skin, if (isPressed) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
-        .raisedBevel(skin, pressed = isPressed)
+        .skinClippedBackground(skin, if (effectivelyPressed) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
+        .raisedBevel(skin, pressed = effectivelyPressed)
         .semantics { this.contentDescription = contentDescription }
         .clickable(
           enabled = enabled,
@@ -664,7 +640,8 @@ fun BeveledIconButton(
       glyphSize = glyphSize,
       modifier =
         Modifier.graphicsLayer {
-          val px = 1.dp.toPx() * keyTravel()
+          val travel = if (forcePressed) 1f else keyTravel()
+          val px = 1.dp.toPx() * travel
           translationX = px
           translationY = px
         },

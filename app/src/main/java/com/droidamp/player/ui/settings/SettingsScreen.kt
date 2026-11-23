@@ -34,7 +34,6 @@ import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.storage.AppPreferences
 import com.droidamp.player.storage.AudioBufferMode
 import com.droidamp.player.storage.KeepScreenOnMode
-import com.droidamp.player.storage.MotionLabConfig
 import com.droidamp.player.storage.QueueTapAction
 import com.droidamp.player.storage.StartupVolumeMode
 import com.droidamp.player.storage.TrackTransitionMode
@@ -50,7 +49,6 @@ enum class SettingsRoute {
   MANAGE_FOLDERS,
   EQ_PRESETS,
   WINAMP_MIGRATION,
-  MOTION_LAB,
   ABOUT,
 }
 
@@ -152,6 +150,13 @@ fun SettingsScreen(
           title = "Haptic Feedback",
           checked = appPreferences.hapticFeedbackEnabled,
           onCheckedChange = { enabled -> onUpdatePreferences { it.copy(hapticFeedbackEnabled = enabled) } },
+        )
+        SettingsDivider()
+        SettingsToggleRow(
+          title = "2-Finger Deck Gestures",
+          subtitle = "Swipe right/left with 2 fingers on the deck for next/prev track; 2-finger double-tap to play/pause.",
+          checked = appPreferences.deckGesturesEnabled,
+          onCheckedChange = { enabled -> onUpdatePreferences { it.copy(deckGesturesEnabled = enabled) } },
         )
       }
 
@@ -359,14 +364,6 @@ fun SettingsScreen(
           title = "Winamp Migration & Backup",
           valueSummary = "Import or export .ini, .q1, .q2 · Reset defaults",
           onClick = { onNavigate(SettingsRoute.WINAMP_MIGRATION) },
-        )
-        SettingsDivider()
-        SettingsNavRow(
-          title = "[DEV] Motion Lab",
-          valueSummary = "${appPreferences.motionLab.enabledCount}/${MotionLabConfig.TOTAL_QUICK_WINS} quick wins ON · Toggle & screenshot",
-          badgeText = "DEV",
-          badgeColor = skin.vfd.ledAmber,
-          onClick = { onNavigate(SettingsRoute.MOTION_LAB) },
         )
         SettingsDivider()
         SettingsNavRow(

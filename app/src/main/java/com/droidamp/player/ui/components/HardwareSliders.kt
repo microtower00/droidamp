@@ -1,8 +1,8 @@
 package com.droidamp.player.ui.components
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -37,14 +37,17 @@ fun HorizontalHardwareSlider(
   onValueChange: (Float) -> Unit,
   modifier: Modifier = Modifier,
   onDragFinished: () -> Unit = {},
+  onDragCancelled: (() -> Unit)? = null,
   onDoubleTap: (() -> Unit)? = null,
   trackStyle: SliderTrackStyle = SliderTrackStyle.SEEKBAR,
   height: Dp = 24.dp,
   thumbWidth: Dp = 18.dp,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val latestValue by rememberUpdatedState(value)
   val latestOnChange by rememberUpdatedState(onValueChange)
   val latestOnFinished by rememberUpdatedState(onDragFinished)
+  val latestOnCancelled by rememberUpdatedState(onDragCancelled)
   val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
 
   Canvas(
@@ -55,35 +58,82 @@ fun HorizontalHardwareSlider(
         .pointerInput(Unit) {
           var lastTapTimeMs = 0L
           var lastTapX = Float.NaN
-          detectTapGestures { offset ->
-            val now = System.currentTimeMillis()
-            val doubleTapSlopPx = viewConfiguration.touchSlop * 2f
-            if (
-              latestOnDoubleTap != null &&
-              now - lastTapTimeMs <= viewConfiguration.doubleTapTimeoutMillis &&
-              !lastTapX.isNaN() &&
-              abs(offset.x - lastTapX) <= doubleTapSlopPx
-            ) {
-              lastTapTimeMs = 0L
-              lastTapX = Float.NaN
-              latestOnDoubleTap?.invoke()
-            } else {
-              lastTapTimeMs = now
-              lastTapX = offset.x
-              val norm = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-              latestOnChange(norm)
-              latestOnFinished()
+          awaitEachGesture {
+            val preTouchValue = latestValue
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.isConsumed) return@awaitEachGesture
+            val downTimeMs = System.currentTimeMillis()
+            val downPos = down.position
+            val slopPx = viewConfiguration.touchSlop
+            val doubleTapSlopPx = slopPx * 2f
+            var isDragging = false
+
+            while (true) {
+              val event = awaitPointerEvent()
+              if (event.changes.count { it.pressed } >= 2) {
+                if (isDragging && System.currentTimeMillis() - downTimeMs <= 180L && trackStyle != SliderTrackStyle.SEEKBAR) {
+                  latestOnChange(preTouchValue)
+                }
+                isDragging = false
+                lastTapTimeMs = 0L
+                lastTapX = Float.NaN
+                latestOnCancelled?.invoke()
+                break
+              }
+              val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+              if (change.isConsumed) {
+                if (isDragging && System.currentTimeMillis() - downTimeMs <= 180L && trackStyle != SliderTrackStyle.SEEKBAR) {
+                  latestOnChange(preTouchValue)
+                }
+                isDragging = false
+                lastTapTimeMs = 0L
+                lastTapX = Float.NaN
+                latestOnCancelled?.invoke()
+                break
+              }
+              if (!change.pressed) {
+                if (isDragging) {
+                  latestOnFinished()
+                } else {
+                  val now = System.currentTimeMillis()
+                  if (
+                    latestOnDoubleTap != null &&
+                    now - lastTapTimeMs <= viewConfiguration.doubleTapTimeoutMillis &&
+                    !lastTapX.isNaN() &&
+                    abs(change.position.x - lastTapX) <= doubleTapSlopPx
+                  ) {
+                    lastTapTimeMs = 0L
+                    lastTapX = Float.NaN
+                    latestOnDoubleTap?.invoke()
+                  } else {
+                    lastTapTimeMs = now
+                    lastTapX = change.position.x
+                    val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    latestOnChange(norm)
+                    latestOnFinished()
+                  }
+                }
+                break
+              }
+              val dx = change.position.x - downPos.x
+              val dy = change.position.y - downPos.y
+              if (!isDragging && abs(dy) > slopPx && abs(dy) > abs(dx)) {
+                // Allow enclosing vertical scrollers (e.g., Settings) to claim vertical drags.
+                lastTapTimeMs = 0L
+                lastTapX = Float.NaN
+                break
+              }
+              if (!isDragging && abs(dx) >= slopPx * 0.4f) {
+                isDragging = true
+                lastTapTimeMs = 0L
+                lastTapX = Float.NaN
+              }
+              if (isDragging) {
+                change.consume()
+                val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                latestOnChange(norm)
+              }
             }
-          }
-        }
-        .pointerInput(Unit) {
-          detectHorizontalDragGestures(
-            onDragEnd = { latestOnFinished() },
-            onDragCancel = { latestOnFinished() },
-          ) { change, _ ->
-            change.consume()
-            val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-            latestOnChange(norm)
           }
         },
   ) {

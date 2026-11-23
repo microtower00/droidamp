@@ -47,13 +47,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -383,6 +381,12 @@ fun PlaylistEditorView(
               animationSpec = spring(dampingRatio = 0.90f, stiffness = 1200f),
               label = "queueRowLift",
             )
+            val liftedRowBg =
+              if (!isSelected && liftProgress > 0.001f) {
+                lerp(rowBg, skin.chassis.panelSurface, 0.45f * liftProgress)
+              } else {
+                rowBg
+              }
             val rowTextColor =
               when {
                 isSelected -> skin.playlist.selectedText
@@ -415,29 +419,12 @@ fun PlaylistEditorView(
                         else -> 0f
                       }
                     if (liftProgress > 0.001f) {
-                      scaleX = 1f + 0.015f * liftProgress
-                      scaleY = 1f + 0.02f * liftProgress
-                      shadowElevation = (6.dp * liftProgress).toPx()
+                      scaleX = 1f + 0.02f * liftProgress
+                      scaleY = 1f + 0.028f * liftProgress
+                      shadowElevation = (8.dp * liftProgress).toPx()
                     }
                   }
-                  .background(rowBg)
-                  .drawWithContent {
-                    drawContent()
-                    if (liftProgress > 0.001f) {
-                      val railPx = 1.dp.toPx()
-                      val railColor = skin.vfd.phosphorPrimary.copy(alpha = 0.70f * liftProgress)
-                      drawRect(
-                        color = railColor,
-                        topLeft = Offset.Zero,
-                        size = Size(size.width, railPx),
-                      )
-                      drawRect(
-                        color = railColor,
-                        topLeft = Offset(0f, size.height - railPx),
-                        size = Size(size.width, railPx),
-                      )
-                    }
-                  }
+                  .background(liftedRowBg)
                   .combinedClickable(
                     onClick = {
                       if (queueTapAction == QueueTapAction.SINGLE_TAP) {

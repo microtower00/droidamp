@@ -58,10 +58,10 @@
 
 ---
 
-## 5. Future Milestone Backlog — Multi-Touch Deck Gesture System
+## 5. Multi-Touch Deck Gesture System *(Implemented on `feat/motion-design-lab`)*
 
 > **Goal**: Enable eyes-free, two-finger transport gestures across the Main and Equalizer decks without interfering with single-finger fader or EQ curve precision.
 
-- **2-Finger Horizontal Swipe over Main/EQ Decks**: Swipe right = `FWD` (`Next` / seek forward); Swipe left = `BWD` (`Previous` / seek backward).
+- **2-Finger Horizontal Swipe over Main/EQ Decks**: Swipe right (`→`) = Next (`FWD`); Swipe left (`←`) = Previous (`BWD`).
 - **2-Finger Double-Tap over Main/EQ Decks**: Toggle `Play / Pause`.
-- **Multi-Touch Disambiguation**: Watching `pointerCount == 2` cleanly cancels in-flight 1-finger slider/EQ curve drags before committing to the multi-touch gesture, plus a future toggle under `CONTROLS` in Settings to enable or disable deck multi-touch gestures.
+- **Multi-Touch Disambiguation & Kinetic Feedback**: `PointerEventPass.Initial` tracker (`DeckMultiTouchGesture.kt`) cleanly cancels/rolls back incipient 1-finger `VOL`/`BAL`/Seekbar/EQ touches, triggers resisted chassis nudge + VFD edge charge bars + virtual button echo + `VfdStatusGlyph` pop + haptics, and is switchable under `CONTROLS → 2-Finger Deck Gestures`.

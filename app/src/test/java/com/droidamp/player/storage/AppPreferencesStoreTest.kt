@@ -50,22 +50,13 @@ class AppPreferencesStoreTest {
     assertEquals(KeepScreenOnMode.OFF, initial.keepScreenOnMode)
     assertEquals(QueueTapAction.DOUBLE_TAP, initial.queueTapAction)
     assertTrue(initial.hapticFeedbackEnabled)
+    assertTrue(initial.deckGesturesEnabled)
     assertEquals(TrackTransitionMode.GAPLESS, initial.trackTransitionMode)
     assertEquals(4, initial.crossfadeDurationSec)
     assertEquals(StartupVolumeMode.REMEMBER_LAST, initial.startupVolumeMode)
     assertEquals(AudioBufferMode.LOW_LATENCY, initial.audioBufferMode)
-    assertEquals(MotionLabConfig(), initial.motionLab)
-    assertEquals(MotionLabConfig.TOTAL_QUICK_WINS, initial.motionLab.enabledCount)
 
-    // Custom crossfadeDurationSec & Motion Lab switches stay persisted across restarts
-    val customMotion =
-      MotionLabConfig(
-        queueReorderMotion = false,
-        rackPanVelocitySync = true,
-        settingsExitDetentMotion = false,
-        spatialNavTransitions = true,
-        tactileSwitchesAndLeds = false,
-      )
+    // Custom crossfadeDurationSec stays persisted even when switching back to GAPLESS / STANDARD
     store1.saveAll(
       AppPreferences(
         volumeKeyMode = VolumeKeyMode.INDEPENDENT_DECK,
@@ -74,11 +65,11 @@ class AppPreferencesStoreTest {
         keepScreenOnMode = KeepScreenOnMode.WHILE_PLAYING,
         queueTapAction = QueueTapAction.SINGLE_TAP,
         hapticFeedbackEnabled = false,
+        deckGesturesEnabled = false,
         trackTransitionMode = TrackTransitionMode.CROSSFADE,
         crossfadeDurationSec = 9,
         startupVolumeMode = StartupVolumeMode.CLASSIC_80_PERCENT,
         audioBufferMode = AudioBufferMode.STANDARD,
-        motionLab = customMotion,
       ),
     )
     store1.saveAll(
@@ -95,16 +86,15 @@ class AppPreferencesStoreTest {
     assertEquals(KeepScreenOnMode.WHILE_PLAYING, restored.keepScreenOnMode)
     assertEquals(QueueTapAction.SINGLE_TAP, restored.queueTapAction)
     assertFalse(restored.hapticFeedbackEnabled)
+    assertFalse(restored.deckGesturesEnabled)
     assertEquals(TrackTransitionMode.GAPLESS, restored.trackTransitionMode)
     assertEquals(9, restored.crossfadeDurationSec)
     assertEquals(StartupVolumeMode.CLASSIC_80_PERCENT, restored.startupVolumeMode)
     assertEquals(AudioBufferMode.STANDARD, restored.audioBufferMode)
-    assertEquals(customMotion, restored.motionLab)
-    assertEquals(2, restored.motionLab.enabledCount)
 
     store2.resetToDefaults()
     assertEquals(AppPreferences(), store2.loadPreferences())
-    assertEquals(MotionLabConfig.all(true), store2.loadPreferences().motionLab)
+    assertTrue(store2.loadPreferences().deckGesturesEnabled)
     scope2.coroutineContext.job.cancelAndJoin()
   }
 

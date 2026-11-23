@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import com.droidamp.player.storage.MotionLabConfig
 
 /**
  * Shared physics and phosphor timing tokens embodying DroidAmp's
@@ -34,12 +33,12 @@ object DroidAmpMotion {
   val EqBankMorphSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 680f)
   val EqSolenoidResetSpring = spring<Float>(dampingRatio = 0.88f, stiffness = 1050f)
 
-  // Micro-switches & queue rail reflow
+  // Micro-switches & crisp queue rail reflow
   val SwitchReturnSpring = spring<Float>(dampingRatio = 0.92f, stiffness = 1600f)
   val QueueReflowSpring =
     spring<IntOffset>(
-      dampingRatio = 0.92f,
-      stiffness = 780f,
+      dampingRatio = 0.96f,
+      stiffness = 1800f,
       visibilityThreshold = IntOffset.VisibilityThreshold,
     )
   val EqShutterSpring =
@@ -60,16 +59,12 @@ object DroidAmpMotion {
       stiffness = 900f,
       visibilityThreshold = IntSize.VisibilityThreshold,
     )
-  val SettingsOverlaySpring =
-    spring<IntOffset>(
-      dampingRatio = 0.94f,
-      stiffness = 700f,
-      visibilityThreshold = IntOffset.VisibilityThreshold,
-    )
+  val SettingsOpenFloatSpec = spring<Float>(dampingRatio = 0.94f, stiffness = 700f)
 
   // VFD & LED asymmetric phosphor excitation
   val VfdPhosphorDecayEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
   val MechanicalShutterEasing = CubicBezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
+  val SettingsCloseFloatSpec = tween<Float>(durationMillis = 260, easing = VfdPhosphorDecayEasing)
   val LedIgniteSpec = tween<Color>(durationMillis = 35, easing = LinearOutSlowInEasing)
   val LedAfterglowSpec = tween<Color>(durationMillis = 260, easing = VfdPhosphorDecayEasing)
   val VfdBannerInSpec = tween<IntOffset>(durationMillis = 120, easing = VfdPhosphorDecayEasing)
@@ -78,16 +73,14 @@ object DroidAmpMotion {
 }
 
 data class MotionLabRuntime(
-  val config: MotionLabConfig = MotionLabConfig(),
   val reducedMotion: Boolean = false,
   val hapticFeedbackEnabled: Boolean = true,
 ) {
-  val queueReorderEnabled: Boolean get() = !reducedMotion && config.queueReorderMotion
-  val rackPanVelocityEnabled: Boolean get() = !reducedMotion && config.rackPanVelocitySync
-  val settingsExitDetentEnabled: Boolean get() = !reducedMotion && config.settingsExitDetentMotion
-  val spatialNavEnabled: Boolean get() = !reducedMotion && config.spatialNavTransitions
-  val tactileSwitchesEnabled: Boolean get() = !reducedMotion && config.tactileSwitchesAndLeds
-  val tactilePressHapticsEnabled: Boolean get() = hapticFeedbackEnabled && config.tactileSwitchesAndLeds
+  val queueReorderEnabled: Boolean get() = !reducedMotion
+  val rackPanVelocityEnabled: Boolean get() = !reducedMotion
+  val spatialNavEnabled: Boolean get() = !reducedMotion
+  val tactileSwitchesEnabled: Boolean get() = !reducedMotion
+  val tactilePressHapticsEnabled: Boolean get() = hapticFeedbackEnabled
 }
 
 val LocalMotionLab = compositionLocalOf { MotionLabRuntime() }

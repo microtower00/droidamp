@@ -190,16 +190,6 @@ fun SettingsHostScreen(
           modifier = modifier,
         )
 
-      SettingsRoute.MOTION_LAB ->
-        MotionLabScreen(
-          config = appPreferences.motionLab,
-          onUpdateMotionLab = { transform ->
-            onUpdatePreferences { it.copy(motionLab = transform(it.motionLab)) }
-          },
-          onBack = onBack,
-          modifier = modifier,
-        )
-
       SettingsRoute.ABOUT ->
         AboutDroidAmpScreen(
           onBack = onBack,
