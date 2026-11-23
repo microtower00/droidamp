@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -161,6 +162,12 @@ fun PlaylistEditorView(
   val useQueueMotion = LocalMotionLab.current.queueReorderEnabled
   val rowHeightDp = 42.dp
   val rowHeightPx = with(density) { rowHeightDp.toPx() }
+  val indexColWidth =
+    when {
+      queue.size >= 1000 -> 44.dp
+      queue.size >= 100 -> 36.dp
+      else -> 28.dp
+    }
   val canDragReorder = jumpFilterQuery.isBlank()
   val filteredEntries =
     remember(queue, jumpFilterQuery) {
@@ -594,7 +601,9 @@ fun PlaylistEditorView(
                 text = "${originalIndex + 1}.",
                 style = skin.typography.trackRow,
                 color = if (isSelected || isCurrent) rowTextColor else skin.playlist.indexNumberText,
-                modifier = Modifier.width(26.dp),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.widthIn(min = indexColWidth).padding(end = 4.dp),
               )
               Text(
                 text = track.displayLabel,
@@ -609,6 +618,8 @@ fun PlaylistEditorView(
                 text = formatWinampDuration(track.durationMs),
                 style = skin.typography.trackRow,
                 color = rowTextColor,
+                maxLines = 1,
+                softWrap = false,
               )
               val canMoveSelectionUp =
                 if (selectedIndices.isNotEmpty()) selectedIndices.min() > 0 else originalIndex > 0
