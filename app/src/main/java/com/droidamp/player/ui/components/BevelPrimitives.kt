@@ -1,9 +1,21 @@
 package com.droidamp.player.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,7 +55,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +72,8 @@ import androidx.compose.ui.window.PopupProperties
 import com.droidamp.player.skin.DroidAmpSkin
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.skin.TransportIconType
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 private fun Modifier.skinClippedBackground(
   skin: DroidAmpSkin,
@@ -294,6 +311,7 @@ fun ChassisTitleBar(
   modifier: Modifier = Modifier,
   showDragGrip: Boolean = false,
   customSprite: ImageBitmap? = null,
+  animateTitleChange: Boolean = false,
   leadingContent: @Composable (() -> Unit)? = null,
   trailingContent: @Composable (() -> Unit)? = null,
 ) {
@@ -367,13 +385,32 @@ fun ChassisTitleBar(
             .background(skin.chassis.titleBarStripeLight.copy(alpha = 0.7f)),
       )
     }
-    Text(
-      text = title.uppercase(),
-      style = skin.typography.titleBar,
-      color = skin.chassis.titleBarText,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
+    if (animateTitleChange) {
+      AnimatedContent(
+        targetState = title.uppercase(),
+        label = "chassisTitleSwap",
+        transitionSpec = {
+          (slideInVertically(tween(90)) { it / 2 } + fadeIn(tween(90))) togetherWith
+            (slideOutVertically(tween(80)) { -it / 2 } + fadeOut(tween(70)))
+        },
+      ) { animatedTitle ->
+        Text(
+          text = animatedTitle,
+          style = skin.typography.titleBar,
+          color = skin.chassis.titleBarText,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    } else {
+      Text(
+        text = title.uppercase(),
+        style = skin.typography.titleBar,
+        color = skin.chassis.titleBarText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
     TitleBarStripes(skin = skin, modifier = Modifier.weight(1f))
     if (trailingContent != null) {
       trailingContent()
@@ -406,6 +443,84 @@ private fun TitleBarStripes(skin: DroidAmpSkin, modifier: Modifier = Modifier) {
   }
 }
 
+/**
+ * Discrete miniature VFD/LED indicator with asymmetric phosphor excitation:
+ * fast `35ms` electrical strike when turned on and `260ms` cooling afterglow when turned off.
+ */
+@Composable
+fun PhosphorLedIndicator(
+  lit: Boolean,
+  modifier: Modifier = Modifier,
+  width: Dp = 6.dp,
+  height: Dp = 9.dp,
+) {
+  val skin = LocalDroidAmpSkin.current
+  val useLedMotion = LocalMotionLab.current.tactileSwitchesEnabled
+  val targetColor = if (lit) skin.vfd.ledOn else skin.vfd.ledOff
+  val ledColor by animateColorAsState(
+    targetValue = targetColor,
+    animationSpec =
+      when {
+        !useLedMotion -> snap()
+        lit -> DroidAmpMotion.LedIgniteSpec
+        else -> DroidAmpMotion.LedAfterglowSpec
+      },
+    label = "phosphorLedGlow",
+  )
+  Box(
+    modifier =
+      modifier
+        .size(width = width, height = height)
+        .drawBehind { drawRect(ledColor) }
+        .recessedBevel(skin, thickness = 1.dp),
+  )
+}
+
+@Composable
+private fun rememberKeyPressTravel(
+  interactionSource: InteractionSource,
+  enablePressHaptic: Boolean,
+): () -> Float {
+  val motionLab = LocalMotionLab.current
+  val haptics = LocalHapticFeedback.current
+  val pressTravel = remember { Animatable(0f) }
+
+  LaunchedEffect(interactionSource, motionLab.tactileSwitchesEnabled, motionLab.tactilePressHapticsEnabled, enablePressHaptic) {
+    coroutineScope {
+      interactionSource.interactions.collect { interaction ->
+        when (interaction) {
+          is PressInteraction.Press -> {
+            if (enablePressHaptic && motionLab.tactilePressHapticsEnabled) {
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            launch {
+              if (motionLab.tactileSwitchesEnabled) {
+                pressTravel.animateTo(1f, tween(durationMillis = 20))
+              } else {
+                pressTravel.snapTo(1f)
+              }
+            }
+          }
+
+          is PressInteraction.Release,
+          is PressInteraction.Cancel,
+          -> {
+            launch {
+              if (motionLab.tactileSwitchesEnabled) {
+                pressTravel.animateTo(0f, DroidAmpMotion.SwitchReturnSpring)
+              } else {
+                pressTravel.snapTo(0f)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { pressTravel.value }
+}
+
 @Composable
 fun BeveledButton(
   label: String,
@@ -416,10 +531,12 @@ fun BeveledButton(
   spriteNormal: ImageBitmap? = null,
   spritePressed: ImageBitmap? = null,
   contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+  enablePressHaptic: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
 
   if (spriteNormal != null) {
     val activeSprite = if (isPressed && spritePressed != null) spritePressed else spriteNormal
@@ -457,7 +574,6 @@ fun BeveledButton(
         .padding(contentPadding),
     contentAlignment = Alignment.Center,
   ) {
-    val shift = if (isPressed) 1.dp else 0.dp
     Text(
       text = label,
       style = skin.typography.buttonLabel,
@@ -469,7 +585,12 @@ fun BeveledButton(
         },
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.offset(x = shift, y = shift),
+      modifier =
+        Modifier.graphicsLayer {
+          val px = 1.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     )
   }
 }
@@ -484,10 +605,12 @@ fun BeveledIconButton(
   highlighted: Boolean = false,
   glyphSize: Dp = 14.dp,
   contentPadding: PaddingValues = PaddingValues(0.dp),
+  enablePressHaptic: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
   val spriteNormal = skin.sprites.transportNormal[icon]
   val spritePressed = skin.sprites.transportPressed[icon] ?: spriteNormal
 
@@ -529,7 +652,6 @@ fun BeveledIconButton(
         .padding(contentPadding),
     contentAlignment = Alignment.Center,
   ) {
-    val shift = if (isPressed) 1.dp else 0.dp
     val tint =
       when {
         !enabled -> skin.chassis.labelMuted
@@ -540,7 +662,12 @@ fun BeveledIconButton(
       type = icon,
       tint = tint,
       glyphSize = glyphSize,
-      modifier = Modifier.offset(x = shift, y = shift),
+      modifier =
+        Modifier.graphicsLayer {
+          val px = 1.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     )
   }
 }
@@ -555,11 +682,13 @@ fun BeveledLedToggleButton(
   spriteOff: ImageBitmap? = null,
   spriteOn: ImageBitmap? = null,
   enabled: Boolean = true,
+  enablePressHaptic: Boolean = false,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
 
   val activeSprite = if (checked) (spriteOn ?: spriteOff) else spriteOff
   if (activeSprite != null) {
@@ -594,17 +723,19 @@ fun BeveledLedToggleButton(
           indication = null,
           onClick = onClick,
         )
-        .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = if (compact) 4.dp else 5.dp),
+        .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = if (compact) 4.dp else 5.dp)
+        .graphicsLayer {
+          val px = 0.75.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.Center,
   ) {
-    // Classic miniature phosphor LED indicator
-    Box(
-      modifier =
-        Modifier
-          .size(width = if (compact) 5.dp else 6.dp, height = if (compact) 8.dp else 9.dp)
-          .background(if (checked) skin.vfd.ledOn else skin.vfd.ledOff)
-          .recessedBevel(skin, thickness = 1.dp),
+    PhosphorLedIndicator(
+      lit = checked,
+      width = if (compact) 5.dp else 6.dp,
+      height = if (compact) 8.dp else 9.dp,
     )
     Spacer(Modifier.width(4.dp))
     Text(
@@ -734,10 +865,12 @@ fun SettingsGearButton(
   highlighted: Boolean = false,
   glyphSize: Dp = 13.dp,
   contentDescription: String = "Settings",
+  enablePressHaptic: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
   val spriteNormal = skin.sprites.mobileSettingsGearNormal
   val spritePressed = skin.sprites.mobileSettingsGearPressed
 
@@ -779,11 +912,15 @@ fun SettingsGearButton(
         ),
     contentAlignment = Alignment.Center,
   ) {
-    val shift = if (isPressed) 1.dp else 0.dp
     GearHardwareGlyph(
       tint = if (highlighted) skin.bevel.buttonTextActive else skin.bevel.buttonText,
       glyphSize = glyphSize,
-      modifier = Modifier.offset(x = shift, y = shift),
+      modifier =
+        Modifier.graphicsLayer {
+          val px = 1.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     )
   }
 }

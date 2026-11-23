@@ -46,6 +46,7 @@ fun PlaylistMicroTransportBar(
       contentDescription = "Previous track",
       onClick = onPrev,
       glyphSize = 12.dp,
+      enablePressHaptic = true,
       modifier = Modifier.weight(1f).height(28.dp),
     )
     BeveledIconButton(
@@ -54,6 +55,7 @@ fun PlaylistMicroTransportBar(
       onClick = onPlay,
       highlighted = playbackState.status == PlaybackStatus.PLAYING,
       glyphSize = 12.dp,
+      enablePressHaptic = true,
       modifier = Modifier.weight(1f).height(28.dp),
     )
     BeveledIconButton(
@@ -62,6 +64,7 @@ fun PlaylistMicroTransportBar(
       onClick = onPause,
       highlighted = playbackState.status == PlaybackStatus.PAUSED,
       glyphSize = 12.dp,
+      enablePressHaptic = true,
       modifier = Modifier.weight(1f).height(28.dp),
     )
     BeveledIconButton(
@@ -69,6 +72,7 @@ fun PlaylistMicroTransportBar(
       contentDescription = "Stop",
       onClick = onStop,
       glyphSize = 12.dp,
+      enablePressHaptic = true,
       modifier = Modifier.weight(1f).height(28.dp),
     )
     BeveledIconButton(
@@ -76,6 +80,7 @@ fun PlaylistMicroTransportBar(
       contentDescription = "Next track",
       onClick = onNext,
       glyphSize = 12.dp,
+      enablePressHaptic = true,
       modifier = Modifier.weight(1f).height(28.dp),
     )
 

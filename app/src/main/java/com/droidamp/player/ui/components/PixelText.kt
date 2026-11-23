@@ -36,12 +36,19 @@ fun ScrollingMarqueeText(
   color: Color? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val reducedMotion = LocalMotionLab.current.reducedMotion
   Text(
     text = text.uppercase(),
     style = skin.typography.vfdInfo,
     color = color ?: skin.vfd.phosphorPrimary,
     maxLines = 1,
-    modifier = modifier.basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dpPerSecond()),
+    overflow = if (reducedMotion) TextOverflow.Ellipsis else TextOverflow.Clip,
+    modifier =
+      if (reducedMotion) {
+        modifier
+      } else {
+        modifier.basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dpPerSecond())
+      },
   )
 }
 

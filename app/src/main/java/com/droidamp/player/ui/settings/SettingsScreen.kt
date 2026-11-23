@@ -1,5 +1,15 @@
 package com.droidamp.player.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.LibraryScanState
@@ -23,11 +34,13 @@ import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.storage.AppPreferences
 import com.droidamp.player.storage.AudioBufferMode
 import com.droidamp.player.storage.KeepScreenOnMode
+import com.droidamp.player.storage.MotionLabConfig
 import com.droidamp.player.storage.QueueTapAction
 import com.droidamp.player.storage.StartupVolumeMode
 import com.droidamp.player.storage.TrackTransitionMode
 import com.droidamp.player.storage.VolumeKeyMode
 import com.droidamp.player.ui.components.BeveledButton
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.SliderTrackStyle
 import kotlin.math.roundToInt
 
@@ -37,6 +50,7 @@ enum class SettingsRoute {
   MANAGE_FOLDERS,
   EQ_PRESETS,
   WINAMP_MIGRATION,
+  MOTION_LAB,
   ABOUT,
 }
 
@@ -155,7 +169,7 @@ fun SettingsScreen(
           onSelect = onSelectMusicSource,
         )
 
-        if (storageBackend == StorageBackend.SAF) {
+        SettingsConditionalSlot(visible = storageBackend == StorageBackend.SAF) {
           SettingsDivider()
           val accessibleCount = managedSafFolders.count { it.isAccessible }
           val lostCount = managedSafFolders.count { !it.isAccessible }
@@ -180,7 +194,10 @@ fun SettingsScreen(
               modifier = Modifier.fillMaxWidth().height(34.dp),
             )
           }
-        } else if (!scanState.hasAudioPermission) {
+        }
+        SettingsConditionalSlot(
+          visible = storageBackend != StorageBackend.SAF && !scanState.hasAudioPermission,
+        ) {
           SettingsDivider()
           Text(
             text = "Audio permission is required to read All Device Music.",
@@ -246,7 +263,9 @@ fun SettingsScreen(
           onSelect = onSetTrackTransitionMode,
         )
 
-        if (appPreferences.trackTransitionMode == TrackTransitionMode.CROSSFADE) {
+        SettingsConditionalSlot(
+          visible = appPreferences.trackTransitionMode == TrackTransitionMode.CROSSFADE,
+        ) {
           SettingsDivider()
           val secRange =
             (AppPreferences.MAX_CROSSFADE_DURATION_SEC - AppPreferences.MIN_CROSSFADE_DURATION_SEC)
@@ -281,7 +300,9 @@ fun SettingsScreen(
           onSelect = onSetReplayGainMode,
         )
 
-        if (dspSettings.replayGainMode != ReplayGainMode.OFF) {
+        SettingsConditionalSlot(
+          visible = dspSettings.replayGainMode != ReplayGainMode.OFF,
+        ) {
           SettingsDivider()
           val clampedDb = dspSettings.replayGainPreampDb.coerceIn(-12f, 12f)
           val normPreamp = (clampedDb + 12f) / 24f
@@ -341,11 +362,76 @@ fun SettingsScreen(
         )
         SettingsDivider()
         SettingsNavRow(
+          title = "[DEV] Motion Lab",
+          valueSummary = "${appPreferences.motionLab.enabledCount}/${MotionLabConfig.TOTAL_QUICK_WINS} quick wins ON · Toggle & screenshot",
+          badgeText = "DEV",
+          badgeColor = skin.vfd.ledAmber,
+          onClick = { onNavigate(SettingsRoute.MOTION_LAB) },
+        )
+        SettingsDivider()
+        SettingsNavRow(
           title = "About DroidAmp",
           valueSummary = "GPL-3.0-or-later · 100% Offline · Open-Source Credits",
           onClick = { onNavigate(SettingsRoute.ABOUT) },
         )
       }
     }
+  }
+}
+
+@Composable
+private fun SettingsConditionalSlot(
+  visible: Boolean,
+  content: @Composable () -> Unit,
+) {
+  val motionLab = LocalMotionLab.current
+  when {
+    motionLab.reducedMotion -> {
+      AnimatedVisibility(
+        visible = visible,
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          content()
+        }
+      }
+    }
+
+    motionLab.spatialNavEnabled -> {
+      AnimatedVisibility(
+        visible = visible,
+        enter =
+          expandVertically(
+            animationSpec =
+              spring(
+                dampingRatio = 0.95f,
+                stiffness = 1000f,
+                visibilityThreshold = IntSize.VisibilityThreshold,
+              ),
+          ) + fadeIn(tween(110)),
+        exit =
+          shrinkVertically(
+            animationSpec =
+              spring(
+                dampingRatio = 0.95f,
+                stiffness = 1000f,
+                visibilityThreshold = IntSize.VisibilityThreshold,
+              ),
+          ) + fadeOut(tween(90)),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          content()
+        }
+      }
+    }
+
+    visible -> content()
   }
 }

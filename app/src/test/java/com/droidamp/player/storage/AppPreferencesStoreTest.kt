@@ -54,8 +54,18 @@ class AppPreferencesStoreTest {
     assertEquals(4, initial.crossfadeDurationSec)
     assertEquals(StartupVolumeMode.REMEMBER_LAST, initial.startupVolumeMode)
     assertEquals(AudioBufferMode.LOW_LATENCY, initial.audioBufferMode)
+    assertEquals(MotionLabConfig(), initial.motionLab)
+    assertEquals(MotionLabConfig.TOTAL_QUICK_WINS, initial.motionLab.enabledCount)
 
-    // Custom crossfadeDurationSec stays persisted even when switching back to GAPLESS / STANDARD
+    // Custom crossfadeDurationSec & Motion Lab switches stay persisted across restarts
+    val customMotion =
+      MotionLabConfig(
+        queueReorderMotion = false,
+        rackPanVelocitySync = true,
+        settingsExitDetentMotion = false,
+        spatialNavTransitions = true,
+        tactileSwitchesAndLeds = false,
+      )
     store1.saveAll(
       AppPreferences(
         volumeKeyMode = VolumeKeyMode.INDEPENDENT_DECK,
@@ -68,6 +78,7 @@ class AppPreferencesStoreTest {
         crossfadeDurationSec = 9,
         startupVolumeMode = StartupVolumeMode.CLASSIC_80_PERCENT,
         audioBufferMode = AudioBufferMode.STANDARD,
+        motionLab = customMotion,
       ),
     )
     store1.saveAll(
@@ -88,9 +99,12 @@ class AppPreferencesStoreTest {
     assertEquals(9, restored.crossfadeDurationSec)
     assertEquals(StartupVolumeMode.CLASSIC_80_PERCENT, restored.startupVolumeMode)
     assertEquals(AudioBufferMode.STANDARD, restored.audioBufferMode)
+    assertEquals(customMotion, restored.motionLab)
+    assertEquals(2, restored.motionLab.enabledCount)
 
     store2.resetToDefaults()
     assertEquals(AppPreferences(), store2.loadPreferences())
+    assertEquals(MotionLabConfig.all(true), store2.loadPreferences().motionLab)
     scope2.coroutineContext.job.cancelAndJoin()
   }
 

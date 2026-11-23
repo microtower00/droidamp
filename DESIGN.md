@@ -6,6 +6,7 @@
 - **Privacy / Network**: Strictly offline — zero `INTERNET` permission, zero analytics, zero telemetry.
 - **In-App Purity**: Pure Winamp hardware UI inside the app (no album art clutter). Embedded / folder album art is exposed only to Android system surfaces (lockscreen, media notification, Bluetooth/Android Auto).
 - **Decision Log**: See [DECISIONS.md](DECISIONS.md) for the rationale behind every product, UX, and architectural choice.
+- **Motion Language & Roadmap**: See [MOTION_ROADMAP.md](MOTION_ROADMAP.md) for DroidAmp's solid-state mechanical motion laws, Motion Lab quick wins, and deeper craft kinetic specifications.
 
 ---
 

@@ -1,5 +1,7 @@
 package com.droidamp.player.ui.deck
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,9 +40,11 @@ import com.droidamp.player.skin.TransportIconType
 import com.droidamp.player.ui.components.BeveledIconButton
 import com.droidamp.player.ui.components.BeveledLedToggleButton
 import com.droidamp.player.ui.components.ChassisTitleBar
+import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.HardwarePanel
 import com.droidamp.player.ui.components.HardwareText
 import com.droidamp.player.ui.components.HorizontalHardwareSlider
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.ScrollingMarqueeText
 import com.droidamp.player.ui.components.SettingsGearButton
@@ -277,13 +281,34 @@ fun MainDeckPanel(
                   )
                 }
               } else {
+                val useLedMotion = LocalMotionLab.current.tactileSwitchesEnabled
+                val monoColor by animateColorAsState(
+                  targetValue = if (isMono) skin.vfd.phosphorPrimary else skin.chassis.labelMuted,
+                  animationSpec =
+                    when {
+                      !useLedMotion -> snap()
+                      isMono -> DroidAmpMotion.LedIgniteSpec
+                      else -> DroidAmpMotion.LedAfterglowSpec
+                    },
+                  label = "monoIndicatorColor",
+                )
+                val stereoColor by animateColorAsState(
+                  targetValue = if (isStereo) skin.vfd.phosphorPrimary else skin.chassis.labelMuted,
+                  animationSpec =
+                    when {
+                      !useLedMotion -> snap()
+                      isStereo -> DroidAmpMotion.LedIgniteSpec
+                      else -> DroidAmpMotion.LedAfterglowSpec
+                    },
+                  label = "stereoIndicatorColor",
+                )
                 HardwareText(
                   text = "MONO",
-                  color = if (isMono) skin.vfd.phosphorPrimary else skin.chassis.labelMuted,
+                  color = monoColor,
                 )
                 HardwareText(
                   text = "STEREO",
-                  color = if (isStereo) skin.vfd.phosphorPrimary else skin.chassis.labelMuted,
+                  color = stereoColor,
                 )
               }
             }
@@ -393,6 +418,7 @@ fun MainDeckPanel(
             contentDescription = "Previous track",
             onClick = onPrev,
             glyphSize = 15.dp,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(transportHeight),
           )
           BeveledIconButton(
@@ -401,6 +427,7 @@ fun MainDeckPanel(
             onClick = onPlay,
             highlighted = playbackState.status == PlaybackStatus.PLAYING,
             glyphSize = 15.dp,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(transportHeight),
           )
           BeveledIconButton(
@@ -409,6 +436,7 @@ fun MainDeckPanel(
             onClick = onPause,
             highlighted = playbackState.status == PlaybackStatus.PAUSED,
             glyphSize = 15.dp,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(transportHeight),
           )
           BeveledIconButton(
@@ -416,6 +444,7 @@ fun MainDeckPanel(
             contentDescription = "Stop",
             onClick = onStop,
             glyphSize = 14.dp,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(transportHeight),
           )
           BeveledIconButton(
@@ -423,6 +452,7 @@ fun MainDeckPanel(
             contentDescription = "Next track",
             onClick = onNext,
             glyphSize = 15.dp,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(transportHeight),
           )
           BeveledIconButton(
@@ -430,6 +460,7 @@ fun MainDeckPanel(
             contentDescription = "Open library",
             onClick = onEject,
             glyphSize = 15.dp,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(transportHeight),
           )
         }
@@ -444,6 +475,7 @@ fun MainDeckPanel(
             checked = playbackState.shuffle,
             onClick = onToggleShuffle,
             compact = true,
+            enablePressHaptic = true,
             spriteOff = skin.sprites.shuffleOff,
             spriteOn = skin.sprites.shuffleOn,
             modifier = Modifier.weight(1.25f).height(28.dp),
@@ -459,6 +491,7 @@ fun MainDeckPanel(
             checked = playbackState.repeatMode != RepeatMode.OFF,
             onClick = onCycleRepeat,
             compact = true,
+            enablePressHaptic = true,
             spriteOff = skin.sprites.repeatOff,
             spriteOn = skin.sprites.repeatOn,
             modifier = Modifier.weight(1.05f).height(28.dp),
@@ -468,6 +501,7 @@ fun MainDeckPanel(
             checked = isEqVisible,
             onClick = onToggleEqVisible,
             compact = true,
+            enablePressHaptic = true,
             spriteOff = skin.sprites.eqButtonOff,
             spriteOn = skin.sprites.eqButtonOn,
             modifier = Modifier.weight(0.75f).height(28.dp),
@@ -477,6 +511,7 @@ fun MainDeckPanel(
             checked = isSheetExpanded,
             onClick = onTogglePlaylistSheet,
             compact = true,
+            enablePressHaptic = true,
             spriteOff = skin.sprites.plButtonOff,
             spriteOn = skin.sprites.plButtonOn,
             modifier = Modifier.weight(0.85f).height(28.dp),

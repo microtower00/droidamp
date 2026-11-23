@@ -1,7 +1,20 @@
 package com.droidamp.player.ui.sheet
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.FolderContents
@@ -38,8 +52,16 @@ import com.droidamp.player.domain.model.SavedPlaylistEntry
 import com.droidamp.player.domain.model.formatWinampDuration
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.ui.components.BeveledButton
+import com.droidamp.player.ui.components.DroidAmpMotion
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.RecessedWell
 import kotlinx.coroutines.delay
+
+private data class LibraryNavSnapshot(
+  val level: LibraryViewLevel,
+  val depth: Int,
+  val folderContents: FolderContents,
+)
 
 /**
  * iPod-style Library browser (`ROOT` -> `FOLDERS` | `PLAYLISTS`) enforcing ADR-009 & ADR-020:
@@ -83,6 +105,7 @@ fun LibraryBrowserView(
 ) {
   val skin = LocalDroidAmpSkin.current
   val haptics = LocalHapticFeedback.current
+  val motionLab = LocalMotionLab.current
 
   val hasSelection =
     when (libraryViewLevel) {
@@ -168,294 +191,137 @@ fun LibraryBrowserView(
         backgroundColor = skin.playlist.normalBackground,
         contentPadding = PaddingValues(2.dp),
       ) {
-        when (libraryViewLevel) {
-          LibraryViewLevel.ROOT, LibraryViewLevel.SKINS -> {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-              item(key = "root-folders") {
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .clickable(onClick = onOpenLibraryFolders)
-                      .padding(horizontal = 8.dp, vertical = 12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = "> [DIR] FOLDERS",
-                      style = skin.typography.trackRow,
-                      color = skin.playlist.folderAccentText,
-                    )
-                    val sub =
-                      if (folderContents.currentPathSegments.isEmpty()) {
-                        "BROWSE YOUR MUSIC FOLDERS"
-                      } else {
-                        "RESUME: ${folderContents.currentPathSegments.joinToString(" / ").uppercase()}"
-                      }
-                    Text(
-                      text = sub,
-                      style = skin.typography.microLabel,
-                      color = skin.vfd.phosphorDim,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                }
-              }
-
-              item(key = "root-playlists") {
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .clickable(onClick = onOpenLibraryPlaylists)
-                      .padding(horizontal = 8.dp, vertical = 12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = "> [LST] PLAYLISTS",
-                      style = skin.typography.trackRow,
-                      color = skin.playlist.normalText,
-                    )
-                    val savedLabel = if (playlists.size == 1) "1 SAVED PLAYLIST" else "${playlists.size} SAVED PLAYLISTS"
-                    Text(
-                      text = savedLabel,
-                      style = skin.typography.microLabel,
-                      color = skin.vfd.phosphorDim,
-                    )
-                  }
-                }
-              }
-            }
+        val navDepth =
+          when (libraryViewLevel) {
+            LibraryViewLevel.ROOT, LibraryViewLevel.SKINS -> 0
+            LibraryViewLevel.PLAYLISTS -> 1
+            LibraryViewLevel.FOLDERS -> 1 + folderContents.currentPathSegments.size
           }
+        val currentSnapshot =
+          LibraryNavSnapshot(
+            level = libraryViewLevel,
+            depth = navDepth,
+            folderContents = folderContents,
+          )
 
-          LibraryViewLevel.FOLDERS -> {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-              item(key = "nav-up") {
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .clickable(
-                        onClick = {
-                          if (folderContents.canNavigateUp) {
-                            onNavigateUp()
-                          } else {
-                            onOpenLibraryRoot()
-                          }
-                        },
-                      )
-                      .padding(horizontal = 8.dp, vertical = 9.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text =
-                      if (folderContents.canNavigateUp) {
-                        "[..]  PARENT FOLDER"
-                      } else {
-                        "[..]  BACK TO LIBRARY"
-                      },
-                    style = skin.typography.trackRow,
-                    color = skin.playlist.currentText,
-                  )
-                }
-              }
-
-              // Folder rows: tap = explore; inline [▶] / [+]
-              items(items = folderContents.folders, key = { "dir-${it.uriString}" }) { folder ->
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .clickable { onOpenFolder(folder) }
-                      .padding(horizontal = 6.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = "[DIR] ${folder.name}",
-                    style = skin.typography.trackRow,
-                    color = skin.playlist.folderAccentText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  Spacer(Modifier.width(6.dp))
-                  BeveledButton(
-                    label = "▶",
-                    onClick = { onPlayFolder(folder) },
-                    spriteNormal = skin.sprites.mobileRowPlayNormal,
-                    spritePressed = skin.sprites.mobileRowPlayPressed,
-                    modifier = Modifier.size(width = 32.dp, height = 28.dp),
-                    contentPadding = PaddingValues(0.dp),
-                  )
-                  Spacer(Modifier.width(4.dp))
-                  BeveledButton(
-                    label = "+",
-                    onClick = {
-                      if (hapticFeedbackEnabled) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      }
-                      onEnqueueFolder(folder)
-                    },
-                    spriteNormal = skin.sprites.mobileRowEnqueueNormal,
-                    spritePressed = skin.sprites.mobileRowEnqueuePressed,
-                    modifier = Modifier.size(width = 32.dp, height = 28.dp),
-                    contentPadding = PaddingValues(0.dp),
-                  )
-                }
-              }
-
-              // Track rows: 0ms instant single-tap select (double-tap dropped per ADR-024); inline [▶] plays; [+] enqueues
-              items(items = folderContents.tracks, key = { "trk-${it.id}" }) { track ->
-                val isSelected = track.id in selectedTrackIds
-                val inQueueCount = queueCountByTrackId[track.id] ?: 0
-                val rowBg =
-                  if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
-                val rowFg =
-                  if (isSelected) skin.playlist.selectedText else skin.playlist.normalText
-                val durationFg =
-                  if (isSelected) rowFg.copy(alpha = 0.85f) else skin.vfd.phosphorDim
-
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .background(rowBg)
-                      .clickable { onToggleTrackSelection(track) }
-                      .padding(horizontal = 6.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  PingPongSelectableTrackTitle(
-                    text = track.displayLabel,
-                    isSelected = isSelected,
-                    color = rowFg,
-                    modifier = Modifier.weight(1f),
-                  )
-                  if (inQueueCount > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                      text = if (inQueueCount == 1) "[Q]" else "[Q×$inQueueCount]",
-                      style = skin.typography.microLabel,
-                      color = if (isSelected) rowFg else skin.vfd.phosphorPrimary,
-                    )
-                  }
-                  Spacer(Modifier.width(12.dp))
-                  Text(
-                    text = formatWinampDuration(track.durationMs),
-                    style = skin.typography.microLabel,
-                    color = durationFg,
-                  )
-                  Spacer(Modifier.width(8.dp))
-                  BeveledButton(
-                    label = "▶",
-                    onClick = { onPlayTrack(track) },
-                    spriteNormal = skin.sprites.mobileRowPlayNormal,
-                    spritePressed = skin.sprites.mobileRowPlayPressed,
-                    modifier = Modifier.size(width = 32.dp, height = 28.dp),
-                    contentPadding = PaddingValues(0.dp),
-                  )
-                  Spacer(Modifier.width(4.dp))
-                  BeveledButton(
-                    label = "+",
-                    onClick = {
-                      if (hapticFeedbackEnabled) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      }
-                      onEnqueueTrack(track)
-                    },
-                    spriteNormal = skin.sprites.mobileRowEnqueueNormal,
-                    spritePressed = skin.sprites.mobileRowEnqueuePressed,
-                    modifier = Modifier.size(width = 32.dp, height = 28.dp),
-                    contentPadding = PaddingValues(0.dp),
-                  )
-                }
-              }
-
-              if (folderContents.folders.isEmpty() && folderContents.tracks.isEmpty()) {
-                item(key = "empty-dir") {
-                  Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Text(
-                      text = "EMPTY FOLDER",
-                      style = skin.typography.vfdInfo,
-                      color = skin.vfd.phosphorDim,
-                    )
-                  }
-                }
-              }
-            }
-          }
-
-          LibraryViewLevel.PLAYLISTS -> {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-              item(key = "pl-back") {
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .clickable(onClick = onOpenLibraryRoot)
-                      .padding(horizontal = 8.dp, vertical = 9.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = "[..]  BACK TO LIBRARY",
-                    style = skin.typography.trackRow,
-                    color = skin.playlist.currentText,
-                  )
-                }
-              }
-
-              if (playlists.isEmpty()) {
-                item(key = "empty-playlists") {
-                  Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Text(
-                      text = "NO SAVED PLAYLISTS FOUND",
-                      style = skin.typography.vfdInfo,
-                      color = skin.vfd.phosphorDim,
-                    )
-                  }
-                }
-              } else {
-                items(items = playlists, key = { it.id }) { pl ->
-                  val isSelected = pl.id == selectedPlaylistId
-                  val rowBg =
-                    if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
-                  val rowFg =
-                    if (isSelected) skin.playlist.selectedText else skin.playlist.normalText
+        val renderBrowserLevel: @Composable (LibraryNavSnapshot) -> Unit = { snapshot ->
+          val levelFolders = snapshot.folderContents
+          when (snapshot.level) {
+            LibraryViewLevel.ROOT, LibraryViewLevel.SKINS -> {
+              LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item(key = "root-folders") {
                   Row(
                     modifier =
                       Modifier
                         .fillMaxWidth()
-                        .background(rowBg)
-                        .clickable { onSelectPlaylist(pl) }
-                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                        .clickable(onClick = onOpenLibraryFolders)
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
                     Column(modifier = Modifier.weight(1f)) {
                       Text(
-                        text = "[${pl.format.uppercase()}] ${pl.name}",
+                        text = "> [DIR] FOLDERS",
                         style = skin.typography.trackRow,
-                        color = rowFg,
+                        color = skin.playlist.folderAccentText,
+                      )
+                      val sub =
+                        if (levelFolders.currentPathSegments.isEmpty()) {
+                          "BROWSE YOUR MUSIC FOLDERS"
+                        } else {
+                          "RESUME: ${levelFolders.currentPathSegments.joinToString(" / ").uppercase()}"
+                        }
+                      Text(
+                        text = sub,
+                        style = skin.typography.microLabel,
+                        color = skin.vfd.phosphorDim,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                       )
-                      val trackWord = if (pl.trackCount == 1) "TRACK" else "TRACKS"
+                    }
+                  }
+                }
+
+                item(key = "root-playlists") {
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenLibraryPlaylists)
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
                       Text(
-                        text = "${pl.trackCount} $trackWord · ${formatWinampDuration(pl.totalDurationMs)}",
+                        text = "> [LST] PLAYLISTS",
+                        style = skin.typography.trackRow,
+                        color = skin.playlist.normalText,
+                      )
+                      val savedLabel = if (playlists.size == 1) "1 SAVED PLAYLIST" else "${playlists.size} SAVED PLAYLISTS"
+                      Text(
+                        text = savedLabel,
                         style = skin.typography.microLabel,
-                        color = if (isSelected) rowFg else skin.vfd.phosphorDim,
+                        color = skin.vfd.phosphorDim,
                       )
                     }
+                  }
+                }
+              }
+            }
+
+            LibraryViewLevel.FOLDERS -> {
+              LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item(key = "nav-up") {
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                          onClick = {
+                            if (levelFolders.canNavigateUp) {
+                              onNavigateUp()
+                            } else {
+                              onOpenLibraryRoot()
+                            }
+                          },
+                        )
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text =
+                        if (levelFolders.canNavigateUp) {
+                          "[..]  PARENT FOLDER"
+                        } else {
+                          "[..]  BACK TO LIBRARY"
+                        },
+                      style = skin.typography.trackRow,
+                      color = skin.playlist.currentText,
+                    )
+                  }
+                }
+
+                // Folder rows: tap = explore; inline [▶] / [+]
+                items(items = levelFolders.folders, key = { "dir-${it.uriString}" }) { folder ->
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenFolder(folder) }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "[DIR] ${folder.name}",
+                      style = skin.typography.trackRow,
+                      color = skin.playlist.folderAccentText,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
                     Spacer(Modifier.width(6.dp))
                     BeveledButton(
                       label = "▶",
-                      onClick = { onPlayPlaylist(pl) },
+                      onClick = { onPlayFolder(folder) },
                       spriteNormal = skin.sprites.mobileRowPlayNormal,
                       spritePressed = skin.sprites.mobileRowPlayPressed,
                       modifier = Modifier.size(width = 32.dp, height = 28.dp),
@@ -468,7 +334,7 @@ fun LibraryBrowserView(
                         if (hapticFeedbackEnabled) {
                           haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
-                        onEnqueuePlaylist(pl)
+                        onEnqueueFolder(folder)
                       },
                       spriteNormal = skin.sprites.mobileRowEnqueueNormal,
                       spritePressed = skin.sprites.mobileRowEnqueuePressed,
@@ -477,14 +343,219 @@ fun LibraryBrowserView(
                     )
                   }
                 }
+
+                // Track rows: 0ms instant single-tap select (double-tap dropped per ADR-024); inline [▶] plays; [+] enqueues
+                items(items = levelFolders.tracks, key = { "trk-${it.id}" }) { track ->
+                  val isSelected = track.id in selectedTrackIds
+                  val inQueueCount = queueCountByTrackId[track.id] ?: 0
+                  val rowBg =
+                    if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
+                  val rowFg =
+                    if (isSelected) skin.playlist.selectedText else skin.playlist.normalText
+                  val durationFg =
+                    if (isSelected) rowFg.copy(alpha = 0.85f) else skin.vfd.phosphorDim
+
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .background(rowBg)
+                        .clickable { onToggleTrackSelection(track) }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    PingPongSelectableTrackTitle(
+                      text = track.displayLabel,
+                      isSelected = isSelected,
+                      color = rowFg,
+                      modifier = Modifier.weight(1f),
+                    )
+                    if (inQueueCount > 0) {
+                      Spacer(Modifier.width(6.dp))
+                      Text(
+                        text = if (inQueueCount == 1) "[Q]" else "[Q×$inQueueCount]",
+                        style = skin.typography.microLabel,
+                        color = if (isSelected) rowFg else skin.vfd.phosphorPrimary,
+                      )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                      text = formatWinampDuration(track.durationMs),
+                      style = skin.typography.microLabel,
+                      color = durationFg,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    BeveledButton(
+                      label = "▶",
+                      onClick = { onPlayTrack(track) },
+                      spriteNormal = skin.sprites.mobileRowPlayNormal,
+                      spritePressed = skin.sprites.mobileRowPlayPressed,
+                      modifier = Modifier.size(width = 32.dp, height = 28.dp),
+                      contentPadding = PaddingValues(0.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    BeveledButton(
+                      label = "+",
+                      onClick = {
+                        if (hapticFeedbackEnabled) {
+                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onEnqueueTrack(track)
+                      },
+                      spriteNormal = skin.sprites.mobileRowEnqueueNormal,
+                      spritePressed = skin.sprites.mobileRowEnqueuePressed,
+                      modifier = Modifier.size(width = 32.dp, height = 28.dp),
+                      contentPadding = PaddingValues(0.dp),
+                    )
+                  }
+                }
+
+                if (levelFolders.folders.isEmpty() && levelFolders.tracks.isEmpty()) {
+                  item(key = "empty-dir") {
+                    Box(
+                      modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = "EMPTY FOLDER",
+                        style = skin.typography.vfdInfo,
+                        color = skin.vfd.phosphorDim,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+
+            LibraryViewLevel.PLAYLISTS -> {
+              LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item(key = "pl-back") {
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenLibraryRoot)
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "[..]  BACK TO LIBRARY",
+                      style = skin.typography.trackRow,
+                      color = skin.playlist.currentText,
+                    )
+                  }
+                }
+
+                if (playlists.isEmpty()) {
+                  item(key = "empty-playlists") {
+                    Box(
+                      modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = "NO SAVED PLAYLISTS FOUND",
+                        style = skin.typography.vfdInfo,
+                        color = skin.vfd.phosphorDim,
+                      )
+                    }
+                  }
+                } else {
+                  items(items = playlists, key = { it.id }) { pl ->
+                    val isSelected = pl.id == selectedPlaylistId
+                    val rowBg =
+                      if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
+                    val rowFg =
+                      if (isSelected) skin.playlist.selectedText else skin.playlist.normalText
+                    Row(
+                      modifier =
+                        Modifier
+                          .fillMaxWidth()
+                          .background(rowBg)
+                          .clickable { onSelectPlaylist(pl) }
+                          .padding(horizontal = 6.dp, vertical = 7.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = "[${pl.format.uppercase()}] ${pl.name}",
+                          style = skin.typography.trackRow,
+                          color = rowFg,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                        val trackWord = if (pl.trackCount == 1) "TRACK" else "TRACKS"
+                        Text(
+                          text = "${pl.trackCount} $trackWord · ${formatWinampDuration(pl.totalDurationMs)}",
+                          style = skin.typography.microLabel,
+                          color = if (isSelected) rowFg else skin.vfd.phosphorDim,
+                        )
+                      }
+                      Spacer(Modifier.width(6.dp))
+                      BeveledButton(
+                        label = "▶",
+                        onClick = { onPlayPlaylist(pl) },
+                        spriteNormal = skin.sprites.mobileRowPlayNormal,
+                        spritePressed = skin.sprites.mobileRowPlayPressed,
+                        modifier = Modifier.size(width = 32.dp, height = 28.dp),
+                        contentPadding = PaddingValues(0.dp),
+                      )
+                      Spacer(Modifier.width(4.dp))
+                      BeveledButton(
+                        label = "+",
+                        onClick = {
+                          if (hapticFeedbackEnabled) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                          }
+                          onEnqueuePlaylist(pl)
+                        },
+                        spriteNormal = skin.sprites.mobileRowEnqueueNormal,
+                        spritePressed = skin.sprites.mobileRowEnqueuePressed,
+                        modifier = Modifier.size(width = 32.dp, height = 28.dp),
+                        contentPadding = PaddingValues(0.dp),
+                      )
+                    }
+                  }
+                }
               }
             }
           }
         }
+
+        if (motionLab.spatialNavEnabled) {
+          AnimatedContent(
+            targetState = currentSnapshot,
+            contentKey = { Triple(it.level, it.depth, it.folderContents.currentFolderUri) },
+            label = "libraryDepthSlide",
+            transitionSpec = {
+              val drillingDeeper = targetState.depth >= initialState.depth
+              if (drillingDeeper) {
+                (
+                  slideInHorizontally(
+                    tween(durationMillis = 180, easing = DroidAmpMotion.MechanicalShutterEasing),
+                  ) { it / 3 } + fadeIn(tween(120))
+                ) togetherWith (
+                  slideOutHorizontally(tween(durationMillis = 160)) { -it / 4 } + fadeOut(tween(100))
+                )
+              } else {
+                (
+                  slideInHorizontally(
+                    tween(durationMillis = 180, easing = DroidAmpMotion.MechanicalShutterEasing),
+                  ) { -it / 3 } + fadeIn(tween(120))
+                ) togetherWith (
+                  slideOutHorizontally(tween(durationMillis = 160)) { it / 4 } + fadeOut(tween(100))
+                )
+              }
+            },
+          ) { snapshot ->
+            renderBrowserLevel(snapshot)
+          }
+        } else {
+          renderBrowserLevel(currentSnapshot)
+        }
       }
 
       // Contextual Selection Bar: ONLY visible when 1+ items are selected (ADR-020)
-      if (hasSelection) {
+      val renderSelectionBar: @Composable () -> Unit = {
         val countSuffix =
           if (libraryViewLevel == LibraryViewLevel.FOLDERS && selectedTrackIds.isNotEmpty()) {
             " (${selectedTrackIds.size})"
@@ -521,6 +592,46 @@ fun LibraryBrowserView(
           )
         }
       }
+
+      when {
+        motionLab.reducedMotion -> {
+          AnimatedVisibility(
+            visible = hasSelection,
+            enter = EnterTransition.None,
+            exit = ExitTransition.None,
+          ) {
+            renderSelectionBar()
+          }
+        }
+
+        motionLab.spatialNavEnabled -> {
+          AnimatedVisibility(
+            visible = hasSelection,
+            enter =
+              expandVertically(
+                animationSpec =
+                  spring(
+                    dampingRatio = 0.95f,
+                    stiffness = 1200f,
+                    visibilityThreshold = IntSize.VisibilityThreshold,
+                  ),
+              ) + fadeIn(tween(100)),
+            exit =
+              shrinkVertically(
+                animationSpec =
+                  spring(
+                    dampingRatio = 0.95f,
+                    stiffness = 1200f,
+                    visibilityThreshold = IntSize.VisibilityThreshold,
+                  ),
+              ) + fadeOut(tween(80)),
+          ) {
+            renderSelectionBar()
+          }
+        }
+
+        hasSelection -> renderSelectionBar()
+      }
     }
   }
 }
@@ -537,7 +648,8 @@ private fun PingPongSelectableTrackTitle(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
-  if (!isSelected) {
+  val reducedMotion = LocalMotionLab.current.reducedMotion
+  if (!isSelected || reducedMotion) {
     Text(
       text = text,
       style = skin.typography.trackRow,

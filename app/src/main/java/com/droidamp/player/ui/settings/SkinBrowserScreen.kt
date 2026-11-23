@@ -1,5 +1,7 @@
 package com.droidamp.player.ui.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -34,6 +37,9 @@ import com.droidamp.player.skin.SkinRenderMode
 import com.droidamp.player.skin.SkinSettingsState
 import com.droidamp.player.skin.SkinSource
 import com.droidamp.player.ui.components.BeveledButton
+import com.droidamp.player.ui.components.DroidAmpMotion
+import com.droidamp.player.ui.components.LocalMotionLab
+import com.droidamp.player.ui.components.PhosphorLedIndicator
 import com.droidamp.player.ui.components.raisedBevel
 import com.droidamp.player.ui.components.recessedBevel
 
@@ -163,12 +169,18 @@ private fun SkinPreviewCard(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val useLedMotion = LocalMotionLab.current.tactileSwitchesEnabled
   val preview = entry.previewPalette
+  val cardFaceColor by animateColorAsState(
+    targetValue = if (isActive) skin.bevel.buttonFacePressed else skin.bevel.buttonFace,
+    animationSpec = if (useLedMotion) DroidAmpMotion.LedIgniteSpec else snap(),
+    label = "skinCardFace",
+  )
 
   Column(
     modifier =
       modifier
-        .background(if (isActive) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
+        .background(cardFaceColor)
         .raisedBevel(skin, pressed = isActive)
         .clickable(onClick = onSelect)
         .padding(6.dp),
@@ -244,12 +256,10 @@ private fun SkinPreviewCard(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Box(
-        modifier =
-          Modifier
-            .size(width = 5.dp, height = 8.dp)
-            .background(if (isActive) skin.vfd.ledOn else skin.vfd.ledOff)
-            .recessedBevel(skin, thickness = 1.dp),
+      PhosphorLedIndicator(
+        lit = isActive,
+        width = 5.dp,
+        height = 8.dp,
       )
       Column(modifier = Modifier.weight(1f)) {
         Text(

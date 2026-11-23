@@ -1,6 +1,13 @@
 package com.droidamp.player.ui.sheet
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -35,13 +42,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.domain.model.AudioTrack
@@ -56,7 +72,9 @@ import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.storage.QueueTapAction
 import com.droidamp.player.ui.components.BeveledLedToggleButton
 import com.droidamp.player.ui.components.ChassisTitleBar
+import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.HardwarePanel
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.SettingsGearButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,7 +106,7 @@ fun UnifiedQueueLibraryPanel(
   queueFeedbackPulseCount: Int,
   onToggleExpand: () -> Unit,
   onDragDelta: (Float) -> Unit,
-  onDragFinished: (Float) -> Unit,
+  onDragFinished: (totalDragY: Float, velocityY: Float) -> Unit,
   canPullDownToCollapse: () -> Boolean,
   isMidPan: () -> Boolean,
   onSelectMusicFolder: () -> Unit,
@@ -142,11 +160,34 @@ fun UnifiedQueueLibraryPanel(
   hapticFeedbackEnabled: Boolean = true,
   isSettingsOpen: Boolean = false,
   isExitingSettingsArmed: Boolean = false,
+  settingsExitProgressProvider: () -> Float = { 0f },
   onOpenSettings: () -> Unit = {},
   settingsContent: @Composable () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
+  val density = LocalDensity.current
+  val motionLab = LocalMotionLab.current
   val scope = rememberCoroutineScope()
+  val useDetentMotion = motionLab.settingsExitDetentEnabled
+  val bumpFlash = remember { Animatable(0f) }
+  val detentBumpY = remember { Animatable(0f) }
+
+  LaunchedEffect(isSettingsOpen, isExitingSettingsArmed, useDetentMotion) {
+    if (!isSettingsOpen || !useDetentMotion) {
+      bumpFlash.snapTo(0f)
+      detentBumpY.snapTo(0f)
+    } else if (isExitingSettingsArmed) {
+      val clickPx = with(density) { 3.dp.toPx() }
+      launch {
+        bumpFlash.snapTo(1f)
+        bumpFlash.animateTo(0f, tween(durationMillis = 240, easing = DroidAmpMotion.VfdPhosphorDecayEasing))
+      }
+      launch {
+        detentBumpY.snapTo(clickPx)
+        detentBumpY.animateTo(0f, DroidAmpMotion.DetentSnapSpring)
+      }
+    }
+  }
   val pagerState =
     rememberPagerState(
       initialPage = if (sheetMode == SheetMode.PLAYLIST) 0 else 1,
@@ -248,7 +289,7 @@ fun UnifiedQueueLibraryPanel(
             val total = dragAccum
             dragAccum = 0f
             activeNestedPan = false
-            latestOnDragFinished(total)
+            latestOnDragFinished(total, available.y)
           }
           return Velocity.Zero
         }
@@ -256,7 +297,14 @@ fun UnifiedQueueLibraryPanel(
     }
 
   HardwarePanel(modifier = modifier.fillMaxSize().nestedScroll(pullDownNestedScroll)) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+      modifier =
+        Modifier
+          .fillMaxSize()
+          .graphicsLayer {
+            translationY = if (useDetentMotion) detentBumpY.value else 0f
+          },
+    ) {
       // Draggable & tappable stereo-tower handle titlebar (never unmounted during drag!)
       val arrow = if (isExpanded) "▼" else "▲"
       val title =
@@ -276,16 +324,51 @@ fun UnifiedQueueLibraryPanel(
         title = title,
         showDragGrip = true,
         customSprite = drawerHeaderSprite.takeIf { skin.sprites.hasCompletePanelHeaders },
+        animateTitleChange = useDetentMotion && isSettingsOpen,
         modifier =
           Modifier
+            .drawWithContent {
+              drawContent()
+              if (useDetentMotion && isSettingsOpen) {
+                val progress = settingsExitProgressProvider().coerceIn(0f, 1f)
+                val barHeightPx = 2.dp.toPx()
+                when {
+                  isExitingSettingsArmed -> {
+                    drawRect(
+                      color = lerp(skin.vfd.ledOn, skin.vfd.phosphorBright, bumpFlash.value),
+                      topLeft = Offset(0f, size.height - barHeightPx),
+                      size = Size(size.width, barHeightPx),
+                    )
+                  }
+
+                  progress > 0.005f -> {
+                    val barW = size.width * progress
+                    drawRect(
+                      color = skin.vfd.ledAmber,
+                      topLeft = Offset((size.width - barW) * 0.5f, size.height - barHeightPx),
+                      size = Size(barW, barHeightPx),
+                    )
+                  }
+                }
+              }
+            }
             .pointerInput(Unit) {
               var totalDrag = 0f
+              val velocityTracker = VelocityTracker()
               detectVerticalDragGestures(
-                onDragStart = { totalDrag = 0f },
-                onDragEnd = { latestOnDragFinished(totalDrag) },
-                onDragCancel = { latestOnDragFinished(totalDrag) },
-              ) { _, dragAmount ->
+                onDragStart = {
+                  totalDrag = 0f
+                  velocityTracker.resetTracking()
+                },
+                onDragEnd = {
+                  latestOnDragFinished(totalDrag, velocityTracker.calculateVelocity().y)
+                },
+                onDragCancel = {
+                  latestOnDragFinished(totalDrag, 0f)
+                },
+              ) { change, dragAmount ->
                 totalDrag += dragAmount
+                velocityTracker.addPosition(change.uptimeMillis, Offset(0f, totalDrag))
                 latestOnDragDelta(dragAmount)
               }
             }
@@ -307,16 +390,35 @@ fun UnifiedQueueLibraryPanel(
               .fillMaxWidth()
               .pointerInput(Unit) {
                 var totalDrag = 0f
+                val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
-                  onDragStart = { totalDrag = 0f },
-                  onDragEnd = { latestOnDragFinished(totalDrag) },
-                  onDragCancel = { latestOnDragFinished(totalDrag) },
-                ) { _, dragAmount ->
+                  onDragStart = {
+                    totalDrag = 0f
+                    velocityTracker.resetTracking()
+                  },
+                  onDragEnd = {
+                    latestOnDragFinished(totalDrag, velocityTracker.calculateVelocity().y)
+                  },
+                  onDragCancel = {
+                    latestOnDragFinished(totalDrag, 0f)
+                  },
+                ) { change, dragAmount ->
                   totalDrag += dragAmount
+                  velocityTracker.addPosition(change.uptimeMillis, Offset(0f, totalDrag))
                   latestOnDragDelta(dragAmount)
                 }
               },
         ) {
+          val settingsParallax by animateFloatAsState(
+            targetValue = if (motionLab.spatialNavEnabled && isSettingsOpen) 1f else 0f,
+            animationSpec =
+              if (motionLab.spatialNavEnabled) {
+                spring(dampingRatio = 0.94f, stiffness = 700f)
+              } else {
+                snap()
+              },
+            label = "settingsPagerParallax",
+          )
           // Always-live, always-scrollable HorizontalPager: Page 0 = QUEUE, Page 1 = LIBRARY
           HorizontalPager(
             state = pagerState,
@@ -325,6 +427,11 @@ fun UnifiedQueueLibraryPanel(
             modifier =
               Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                  if (settingsParallax > 0.001f) {
+                    translationX = -size.width * 0.12f * settingsParallax
+                  }
+                }
                 .then(if (isSettingsOpen) Modifier.semantics { hideFromAccessibility() } else Modifier),
           ) { page ->
             when (page) {
@@ -409,21 +516,56 @@ fun UnifiedQueueLibraryPanel(
           androidx.compose.animation.AnimatedVisibility(
             visible = isSettingsOpen,
             enter =
-              slideInHorizontally(
-                initialOffsetX = { it },
-                animationSpec = tween(durationMillis = 200),
-              ) + fadeIn(animationSpec = tween(durationMillis = 160)),
+              when {
+                motionLab.reducedMotion -> EnterTransition.None
+                motionLab.spatialNavEnabled ->
+                  slideInHorizontally(
+                    initialOffsetX = { it },
+                    animationSpec = DroidAmpMotion.SettingsOverlaySpring,
+                  ) + fadeIn(animationSpec = tween(durationMillis = 110))
+                else ->
+                  slideInHorizontally(
+                    initialOffsetX = { it },
+                    animationSpec = tween(durationMillis = 200),
+                  ) + fadeIn(animationSpec = tween(durationMillis = 160))
+              },
             exit =
-              slideOutHorizontally(
-                targetOffsetX = { it },
-                animationSpec = tween(durationMillis = 180),
-              ) + fadeOut(animationSpec = tween(durationMillis = 140)),
+              when {
+                motionLab.reducedMotion -> ExitTransition.None
+                motionLab.spatialNavEnabled ->
+                  slideOutHorizontally(
+                    targetOffsetX = { it },
+                    animationSpec =
+                      spring(
+                        dampingRatio = 0.94f,
+                        stiffness = 760f,
+                        visibilityThreshold = IntOffset.VisibilityThreshold,
+                      ),
+                  ) + fadeOut(animationSpec = tween(durationMillis = 100))
+                else ->
+                  slideOutHorizontally(
+                    targetOffsetX = { it },
+                    animationSpec = tween(durationMillis = 180),
+                  ) + fadeOut(animationSpec = tween(durationMillis = 140))
+              },
           ) {
             Box(
               modifier =
                 Modifier
                   .fillMaxSize()
-                  .background(skin.chassis.panelSurface),
+                  .background(skin.chassis.panelSurface)
+                  .drawWithContent {
+                    drawContent()
+                    if (useDetentMotion && (isExitingSettingsArmed || bumpFlash.value > 0.01f)) {
+                      val strokePx = 1.5.dp.toPx()
+                      val flashAlpha =
+                        if (isExitingSettingsArmed) 0.35f + 0.60f * bumpFlash.value else 0.60f * bumpFlash.value
+                      drawRect(
+                        color = lerp(skin.vfd.ledOn, skin.vfd.phosphorBright, bumpFlash.value).copy(alpha = flashAlpha),
+                        style = Stroke(width = strokePx),
+                      )
+                    }
+                  },
             ) {
               settingsContent()
             }
@@ -450,6 +592,7 @@ fun UnifiedQueueLibraryPanel(
             },
             spriteOff = skin.sprites.mobileTabQueueOff,
             spriteOn = skin.sprites.mobileTabQueueOn,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(30.dp),
           )
           BeveledLedToggleButton(
@@ -461,12 +604,14 @@ fun UnifiedQueueLibraryPanel(
             },
             spriteOff = skin.sprites.mobileTabLibraryOff,
             spriteOn = skin.sprites.mobileTabLibraryOn,
+            enablePressHaptic = true,
             modifier = Modifier.weight(1f).height(30.dp),
           )
           SettingsGearButton(
             onClick = onOpenSettings,
             highlighted = isSettingsOpen,
             glyphSize = 14.dp,
+            enablePressHaptic = true,
             modifier = Modifier.size(30.dp),
           )
         }
@@ -474,8 +619,22 @@ fun UnifiedQueueLibraryPanel(
         // Compact Micro-Transport Bar: always visible when expanded (including Settings) since Main Deck has panned out of view
         AnimatedVisibility(
           visible = isExpanded,
-          enter = expandVertically(),
-          exit = shrinkVertically(),
+          enter =
+            when {
+              motionLab.reducedMotion -> EnterTransition.None
+              motionLab.rackPanVelocityEnabled ->
+                expandVertically(animationSpec = DroidAmpMotion.MicroBarShowSpring) +
+                  fadeIn(tween(durationMillis = 100))
+              else -> expandVertically()
+            },
+          exit =
+            when {
+              motionLab.reducedMotion -> ExitTransition.None
+              motionLab.rackPanVelocityEnabled ->
+                shrinkVertically(animationSpec = DroidAmpMotion.MicroBarHideSpring) +
+                  fadeOut(tween(durationMillis = 80))
+              else -> shrinkVertically()
+            },
         ) {
           PlaylistMicroTransportBar(
             playbackState = playbackState,

@@ -68,6 +68,7 @@ import com.droidamp.player.ui.components.BeveledLedToggleButton
 import com.droidamp.player.ui.components.ChassisTitleBar
 import com.droidamp.player.ui.components.HardwarePanel
 import com.droidamp.player.ui.components.HardwareText
+import com.droidamp.player.ui.components.PhosphorLedIndicator
 import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.recessedBevel
 import kotlinx.coroutines.delay
@@ -708,12 +709,10 @@ private fun EqPresetsContextualPopup(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Box(
-                modifier =
-                  Modifier
-                    .size(width = 5.dp, height = 8.dp)
-                    .background(if (isCurrent) skin.vfd.ledOn else skin.vfd.ledOff)
-                    .recessedBevel(skin, thickness = 1.dp),
+              PhosphorLedIndicator(
+                lit = isCurrent,
+                width = 5.dp,
+                height = 8.dp,
               )
               Text(
                 text = preset.name.uppercase(),

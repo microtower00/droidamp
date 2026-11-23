@@ -1,7 +1,18 @@
 package com.droidamp.player.ui.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.droidamp.player.ui.components.DroidAmpMotion
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.domain.contract.AutoEqRule
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.DspSettings
@@ -78,108 +89,161 @@ fun SettingsHostScreen(
   onResetAllSettings: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  when (route) {
-    SettingsRoute.MAIN ->
-      SettingsScreen(
-        appPreferences = appPreferences,
-        dspSettings = dspSettings,
-        storageBackend = storageBackend,
-        managedSafFolders = managedSafFolders,
-        scanState = scanState,
-        activeSkinName = activeSkinName,
-        onUpdatePreferences = onUpdatePreferences,
-        onSelectMusicSource = onSelectMusicSource,
-        onAddMusicFolder = onAddMusicFolder,
-        onRetryAudioPermission = onRetryAudioPermission,
-        onOpenAppPermissionSettings = onOpenAppPermissionSettings,
-        onRescanLibrary = onRescanLibrary,
-        onSetTrackTransitionMode = onSetTrackTransitionMode,
-        onSetCrossfadeDurationSec = onSetCrossfadeDurationSec,
-        onSetReplayGainMode = onSetReplayGainMode,
-        onSetReplayGainPreampDb = onSetReplayGainPreampDb,
-        onNavigate = onNavigate,
-        onBack = onBack,
-        showBackButton = true,
-        userPresetCount = userPresetCount,
-        autoEqRuleCount = autoEqRuleCount,
-        modifier = modifier,
-      )
+  val motionLab = LocalMotionLab.current
 
-    SettingsRoute.SKINS ->
-      SkinBrowserScreen(
-        availableSkins = availableSkins,
-        activeSkinId = activeSkinId,
-        skinSettings = skinSettings,
-        onSelectSkin = onSelectSkin,
-        onImportSkinClick = onImportSkinClick,
-        onDeleteImportedSkin = onDeleteImportedSkin,
-        onSetLegacyRenderMode = onSetLegacyRenderMode,
-        onSetAutoContrastGuard = onSetAutoContrastGuard,
-        onBack = onBack,
-        modifier = modifier,
-      )
+  val renderRoute: @Composable (SettingsRoute) -> Unit = { targetRoute ->
+    when (targetRoute) {
+      SettingsRoute.MAIN ->
+        SettingsScreen(
+          appPreferences = appPreferences,
+          dspSettings = dspSettings,
+          storageBackend = storageBackend,
+          managedSafFolders = managedSafFolders,
+          scanState = scanState,
+          activeSkinName = activeSkinName,
+          onUpdatePreferences = onUpdatePreferences,
+          onSelectMusicSource = onSelectMusicSource,
+          onAddMusicFolder = onAddMusicFolder,
+          onRetryAudioPermission = onRetryAudioPermission,
+          onOpenAppPermissionSettings = onOpenAppPermissionSettings,
+          onRescanLibrary = onRescanLibrary,
+          onSetTrackTransitionMode = onSetTrackTransitionMode,
+          onSetCrossfadeDurationSec = onSetCrossfadeDurationSec,
+          onSetReplayGainMode = onSetReplayGainMode,
+          onSetReplayGainPreampDb = onSetReplayGainPreampDb,
+          onNavigate = onNavigate,
+          onBack = onBack,
+          showBackButton = true,
+          userPresetCount = userPresetCount,
+          autoEqRuleCount = autoEqRuleCount,
+          modifier = modifier,
+        )
 
-    SettingsRoute.MANAGE_FOLDERS ->
-      ManageFoldersScreen(
-        folders = managedSafFolders,
-        onAddFolder = onAddMusicFolder,
-        onRegrantFolder = onRegrantFolder,
-        onRemoveFolder = onRemoveFolder,
-        onBack = onBack,
-        modifier = modifier,
-      )
+      SettingsRoute.SKINS ->
+        SkinBrowserScreen(
+          availableSkins = availableSkins,
+          activeSkinId = activeSkinId,
+          skinSettings = skinSettings,
+          onSelectSkin = onSelectSkin,
+          onImportSkinClick = onImportSkinClick,
+          onDeleteImportedSkin = onDeleteImportedSkin,
+          onSetLegacyRenderMode = onSetLegacyRenderMode,
+          onSetAutoContrastGuard = onSetAutoContrastGuard,
+          onBack = onBack,
+          modifier = modifier,
+        )
 
-    SettingsRoute.EQ_PRESETS ->
-      EqPresetsSettingsScreen(
-        activePresetName = activeEqPresetName,
-        userPresets = userEqPresets,
-        autoEqRules = autoEqRules,
-        currentTrack = currentTrack,
-        pendingMigrationDialog = pendingMigrationDialog,
-        onApplyPreset = onApplyEqPreset,
-        onResetFlat = onResetEqFlat,
-        onImportEqfClick = onImportEqfClick,
-        onExportEqfClick = onExportEqfClick,
-        onSaveAutoLoadForTrack = onSaveAutoEqForTrack,
-        onSaveAutoLoadForFolder = onSaveAutoEqForFolder,
-        onDeleteUserPreset = onDeleteUserEqPreset,
-        onDeleteAutoRule = onDeleteUserAutoEqRule,
-        onImportQ1Click = onImportQ1Click,
-        onExportQ1Click = onExportQ1Click,
-        onImportQ2Click = onImportQ2Click,
-        onExportQ2Click = onExportQ2Click,
-        onConfirmIniImport = onConfirmIniImport,
-        onConfirmQ1Import = onConfirmQ1Import,
-        onConfirmQ2Import = onConfirmQ2Import,
-        onDismissMigrationDialog = onDismissMigrationDialog,
-        onBack = onBack,
-        modifier = modifier,
-      )
+      SettingsRoute.MANAGE_FOLDERS ->
+        ManageFoldersScreen(
+          folders = managedSafFolders,
+          onAddFolder = onAddMusicFolder,
+          onRegrantFolder = onRegrantFolder,
+          onRemoveFolder = onRemoveFolder,
+          onBack = onBack,
+          modifier = modifier,
+        )
 
-    SettingsRoute.WINAMP_MIGRATION ->
-      WinampMigrationScreen(
-        userPresetCount = userPresetCount,
-        autoEqRuleCount = autoEqRuleCount,
-        pendingDialog = pendingMigrationDialog,
-        onImportIniClick = onImportIniClick,
-        onExportIniClick = onExportIniClick,
-        onImportQ1Click = onImportQ1Click,
-        onExportQ1Click = onExportQ1Click,
-        onImportQ2Click = onImportQ2Click,
-        onExportQ2Click = onExportQ2Click,
-        onConfirmIniImport = onConfirmIniImport,
-        onConfirmQ1Import = onConfirmQ1Import,
-        onConfirmQ2Import = onConfirmQ2Import,
-        onDismissMigrationDialog = onDismissMigrationDialog,
-        onResetAllSettings = onResetAllSettings,
-        onBack = onBack,
-        modifier = modifier,
-      )
+      SettingsRoute.EQ_PRESETS ->
+        EqPresetsSettingsScreen(
+          activePresetName = activeEqPresetName,
+          userPresets = userEqPresets,
+          autoEqRules = autoEqRules,
+          currentTrack = currentTrack,
+          pendingMigrationDialog = pendingMigrationDialog,
+          onApplyPreset = onApplyEqPreset,
+          onResetFlat = onResetEqFlat,
+          onImportEqfClick = onImportEqfClick,
+          onExportEqfClick = onExportEqfClick,
+          onSaveAutoLoadForTrack = onSaveAutoEqForTrack,
+          onSaveAutoLoadForFolder = onSaveAutoEqForFolder,
+          onDeleteUserPreset = onDeleteUserEqPreset,
+          onDeleteAutoRule = onDeleteUserAutoEqRule,
+          onImportQ1Click = onImportQ1Click,
+          onExportQ1Click = onExportQ1Click,
+          onImportQ2Click = onImportQ2Click,
+          onExportQ2Click = onExportQ2Click,
+          onConfirmIniImport = onConfirmIniImport,
+          onConfirmQ1Import = onConfirmQ1Import,
+          onConfirmQ2Import = onConfirmQ2Import,
+          onDismissMigrationDialog = onDismissMigrationDialog,
+          onBack = onBack,
+          modifier = modifier,
+        )
 
-    SettingsRoute.ABOUT ->
-      AboutDroidAmpScreen(
-        onBack = onBack,
-        modifier = modifier,
-      )
+      SettingsRoute.WINAMP_MIGRATION ->
+        WinampMigrationScreen(
+          userPresetCount = userPresetCount,
+          autoEqRuleCount = autoEqRuleCount,
+          pendingDialog = pendingMigrationDialog,
+          onImportIniClick = onImportIniClick,
+          onExportIniClick = onExportIniClick,
+          onImportQ1Click = onImportQ1Click,
+          onExportQ1Click = onExportQ1Click,
+          onImportQ2Click = onImportQ2Click,
+          onExportQ2Click = onExportQ2Click,
+          onConfirmIniImport = onConfirmIniImport,
+          onConfirmQ1Import = onConfirmQ1Import,
+          onConfirmQ2Import = onConfirmQ2Import,
+          onDismissMigrationDialog = onDismissMigrationDialog,
+          onResetAllSettings = onResetAllSettings,
+          onBack = onBack,
+          modifier = modifier,
+        )
+
+      SettingsRoute.MOTION_LAB ->
+        MotionLabScreen(
+          config = appPreferences.motionLab,
+          onUpdateMotionLab = { transform ->
+            onUpdatePreferences { it.copy(motionLab = transform(it.motionLab)) }
+          },
+          onBack = onBack,
+          modifier = modifier,
+        )
+
+      SettingsRoute.ABOUT ->
+        AboutDroidAmpScreen(
+          onBack = onBack,
+          modifier = modifier,
+        )
+    }
+  }
+
+  if (motionLab.spatialNavEnabled) {
+    AnimatedContent(
+      targetState = route,
+      label = "settingsRouteSlide",
+      transitionSpec = {
+        val pushingForward = targetState != SettingsRoute.MAIN
+        if (pushingForward) {
+          (
+            slideInHorizontally(
+              tween(durationMillis = 180, easing = DroidAmpMotion.MechanicalShutterEasing),
+            ) { it / 3 } + fadeIn(tween(110))
+          ) togetherWith (
+            slideOutHorizontally(tween(durationMillis = 160)) { -it / 4 } + fadeOut(tween(90))
+          )
+        } else {
+          (
+            slideInHorizontally(
+              tween(durationMillis = 170, easing = DroidAmpMotion.MechanicalShutterEasing),
+            ) { -it / 3 } + fadeIn(tween(110))
+          ) togetherWith (
+            slideOutHorizontally(tween(durationMillis = 160)) { it / 4 } + fadeOut(tween(90))
+          )
+        }
+      },
+    ) { targetRoute ->
+      renderRoute(targetRoute)
+    }
+  } else if (motionLab.reducedMotion) {
+    AnimatedContent(
+      targetState = route,
+      label = "settingsRouteSnap",
+      transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
+    ) { targetRoute ->
+      renderRoute(targetRoute)
+    }
+  } else {
+    renderRoute(route)
   }
 }

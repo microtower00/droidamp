@@ -1,5 +1,17 @@
 package com.droidamp.player.ui.sheet
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -30,12 +42,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -44,6 +60,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
@@ -55,11 +72,14 @@ import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.storage.QueueTapAction
 import com.droidamp.player.ui.components.BeveledButton
 import com.droidamp.player.ui.components.ChassisTitleBar
+import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.HardwarePanel
 import com.droidamp.player.ui.components.HardwareText
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.MicroMenuAction
 import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.RetroMicroMenuPopup
+import kotlinx.coroutines.launch
 
 enum class PlaylistMicroMenu {
   NONE,
@@ -135,6 +155,8 @@ fun PlaylistEditorView(
   val skin = LocalDroidAmpSkin.current
   val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
+  val scope = rememberCoroutineScope()
+  val useQueueMotion = LocalMotionLab.current.queueReorderEnabled
   val rowHeightDp = 42.dp
   val rowHeightPx = with(density) { rowHeightDp.toPx() }
   val canDragReorder = jumpFilterQuery.isBlank()
@@ -147,11 +169,14 @@ fun PlaylistEditorView(
   val keyboardController = LocalSoftwareKeyboardController.current
   var draggedRowKey by remember { mutableStateOf<String?>(null) }
   var dragOffsetY by remember { mutableFloatStateOf(0f) }
+  var settlingIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+  val settleOffsetAnim = remember { Animatable(0f) }
   val latestEntries by rememberUpdatedState(filteredEntries)
   val latestOnMoveTrack by rememberUpdatedState(onMoveTrack)
   val latestOnMoveTracksStep by rememberUpdatedState(onMoveTracksStep)
   val latestOnTrackClick by rememberUpdatedState(onTrackClick)
   val latestHapticEnabled by rememberUpdatedState(hapticFeedbackEnabled)
+  val latestUseQueueMotion by rememberUpdatedState(useQueueMotion)
 
   val draggedAnchorIndex =
     draggedRowKey?.let { key ->
@@ -163,6 +188,30 @@ fun PlaylistEditorView(
       draggedAnchorIndex in selectedIndices -> selectedIndices
       else -> setOf(draggedAnchorIndex)
     }
+  val latestActiveDraggingIndices by rememberUpdatedState(activeDraggingIndices)
+
+  val finalizeDragRelease: () -> Unit = {
+    val residual = dragOffsetY
+    val dropSet = latestActiveDraggingIndices
+    draggedRowKey = null
+    dragOffsetY = 0f
+    if (latestUseQueueMotion && abs(residual) > 0.5f && dropSet.isNotEmpty()) {
+      settlingIndices = dropSet
+      scope.launch {
+        try {
+          settleOffsetAnim.snapTo(residual)
+          settleOffsetAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = spring(dampingRatio = 0.92f, stiffness = 950f),
+          )
+        } finally {
+          settlingIndices = emptySet()
+        }
+      }
+    } else {
+      settlingIndices = emptySet()
+    }
+  }
 
   LaunchedEffect(showJumpFilter) {
     if (showJumpFilter) {
@@ -246,6 +295,8 @@ fun PlaylistEditorView(
                       }
                     val entry = hitItem?.let { latestEntries.getOrNull(it.index) }
                     if (entry != null) {
+                      settlingIndices = emptySet()
+                      scope.launch { settleOffsetAnim.snapTo(0f) }
                       draggedRowKey = entry.rowKey
                       dragOffsetY = 0f
                       if (latestHapticEnabled) {
@@ -298,14 +349,8 @@ fun PlaylistEditorView(
                       }
                     }
                   },
-                  onDragEnd = {
-                    draggedRowKey = null
-                    dragOffsetY = 0f
-                  },
-                  onDragCancel = {
-                    draggedRowKey = null
-                    dragOffsetY = 0f
-                  },
+                  onDragEnd = { finalizeDragRelease() },
+                  onDragCancel = { finalizeDragRelease() },
                 )
               },
         ) {
@@ -319,27 +364,80 @@ fun PlaylistEditorView(
             val isSelected = originalIndex in selectedIndices
             val isAnchorDragged = draggedRowKey == entry.rowKey
             val isDragging = originalIndex in activeDraggingIndices
+            val isSettling = originalIndex in settlingIndices
             val latestRowOriginalIdx by rememberUpdatedState(originalIndex)
-            val rowBg =
+            val rawRowBg =
               if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
+            val rowBg =
+              if (useQueueMotion) {
+                animateColorAsState(
+                  targetValue = rawRowBg,
+                  animationSpec = tween(durationMillis = 90),
+                  label = "queueRowBg",
+                ).value
+              } else {
+                rawRowBg
+              }
+            val liftProgress by animateFloatAsState(
+              targetValue = if (useQueueMotion && isDragging) 1f else 0f,
+              animationSpec = spring(dampingRatio = 0.90f, stiffness = 1200f),
+              label = "queueRowLift",
+            )
             val rowTextColor =
               when {
                 isSelected -> skin.playlist.selectedText
                 isCurrent -> skin.playlist.currentText
                 else -> skin.playlist.normalText
               }
+            val itemAnimModifier =
+              if (useQueueMotion) {
+                Modifier.animateItem(
+                  fadeInSpec = tween(durationMillis = 120, easing = LinearOutSlowInEasing),
+                  fadeOutSpec = tween(durationMillis = 100),
+                  placementSpec = if (isDragging || isSettling) null else DroidAmpMotion.QueueReflowSpring,
+                )
+              } else {
+                Modifier
+              }
 
             // Fixed 42.dp row height prevents vertical layout shift when selecting/deselecting (ADR-023)
             Row(
               modifier =
-                Modifier
+                itemAnimModifier
                   .fillMaxWidth()
                   .height(rowHeightDp)
-                  .zIndex(if (isDragging) 2f else 0f)
+                  .zIndex(if (isDragging || isSettling) 2f else 0f)
                   .graphicsLayer {
-                    translationY = if (isDragging) dragOffsetY else 0f
+                    translationY =
+                      when {
+                        isDragging -> dragOffsetY
+                        isSettling -> settleOffsetAnim.value
+                        else -> 0f
+                      }
+                    if (liftProgress > 0.001f) {
+                      scaleX = 1f + 0.015f * liftProgress
+                      scaleY = 1f + 0.02f * liftProgress
+                      shadowElevation = (6.dp * liftProgress).toPx()
+                    }
                   }
                   .background(rowBg)
+                  .drawWithContent {
+                    drawContent()
+                    if (liftProgress > 0.001f) {
+                      val railPx = 1.dp.toPx()
+                      val railColor = skin.vfd.phosphorPrimary.copy(alpha = 0.70f * liftProgress)
+                      drawRect(
+                        color = railColor,
+                        topLeft = Offset.Zero,
+                        size = Size(size.width, railPx),
+                      )
+                      drawRect(
+                        color = railColor,
+                        topLeft = Offset(0f, size.height - railPx),
+                        size = Size(size.width, railPx),
+                      )
+                    }
+                  }
                   .combinedClickable(
                     onClick = {
                       if (queueTapAction == QueueTapAction.SINGLE_TAP) {
@@ -398,8 +496,7 @@ fun PlaylistEditorView(
                               latestOnTrackClick(activeAnchorIdx)
                             }
                             if (draggedRowKey == entry.rowKey) {
-                              draggedRowKey = null
-                              dragOffsetY = 0f
+                              finalizeDragRelease()
                             }
                             break
                           }
@@ -411,6 +508,8 @@ fun PlaylistEditorView(
 
                           if (!startedDrag && abs(totalDy) >= dragStartSlop) {
                             startedDrag = true
+                            settlingIndices = emptySet()
+                            scope.launch { settleOffsetAnim.snapTo(0f) }
                             activeAnchorIdx = latestRowOriginalIdx
                             draggedRowKey = entry.rowKey
                             dragOffsetY = totalDy
@@ -497,11 +596,54 @@ fun PlaylistEditorView(
                 style = skin.typography.trackRow,
                 color = rowTextColor,
               )
-              if (isSelected) {
-                val canMoveSelectionUp =
-                  if (selectedIndices.isNotEmpty()) selectedIndices.min() > 0 else originalIndex > 0
-                val canMoveSelectionDown =
-                  if (selectedIndices.isNotEmpty()) selectedIndices.max() < queue.lastIndex else originalIndex < queue.lastIndex
+              val canMoveSelectionUp =
+                if (selectedIndices.isNotEmpty()) selectedIndices.min() > 0 else originalIndex > 0
+              val canMoveSelectionDown =
+                if (selectedIndices.isNotEmpty()) selectedIndices.max() < queue.lastIndex else originalIndex < queue.lastIndex
+              if (useQueueMotion) {
+                AnimatedVisibility(
+                  visible = isSelected,
+                  enter =
+                    expandHorizontally(
+                      animationSpec =
+                        spring(
+                          dampingRatio = 0.95f,
+                          stiffness = 1100f,
+                          visibilityThreshold = IntSize.VisibilityThreshold,
+                        ),
+                      expandFrom = Alignment.End,
+                    ) + fadeIn(tween(100)),
+                  exit =
+                    shrinkHorizontally(
+                      animationSpec =
+                        spring(
+                          dampingRatio = 0.95f,
+                          stiffness = 1100f,
+                          visibilityThreshold = IntSize.VisibilityThreshold,
+                        ),
+                      shrinkTowards = Alignment.End,
+                    ) + fadeOut(tween(80)),
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(6.dp))
+                    BeveledButton(
+                      label = "▲",
+                      onClick = { onMoveTrackUp(originalIndex) },
+                      enabled = canMoveSelectionUp,
+                      modifier = Modifier.height(26.dp),
+                      contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    BeveledButton(
+                      label = "▼",
+                      onClick = { onMoveTrackDown(originalIndex) },
+                      enabled = canMoveSelectionDown,
+                      modifier = Modifier.height(26.dp),
+                      contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    )
+                  }
+                }
+              } else if (isSelected) {
                 Spacer(Modifier.width(6.dp))
                 BeveledButton(
                   label = "▲",
