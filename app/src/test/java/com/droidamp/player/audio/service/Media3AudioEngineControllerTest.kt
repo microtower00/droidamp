@@ -477,9 +477,11 @@ class Media3AudioEngineControllerTest {
     assertEquals("b", controller.playbackState.value.currentTrack?.id)
     assertEquals(1, controller.playbackState.value.currentIndex)
 
-    // Randomize preserves current track identity
+    // Randomize keeps current track anchored at index 0 and preserves identity
     controller.randomizeQueue()
     assertEquals("b", controller.playbackState.value.currentTrack?.id)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+    assertEquals("b", controller.playbackState.value.queue.first().id)
 
     // Clear stops and empties queue
     controller.clearQueue()
@@ -959,6 +961,20 @@ class Media3AudioEngineControllerTest {
     assertEquals(0, controller.playbackState.value.currentIndex)
     assertEquals(activeTrackId, controller.playbackState.value.currentTrack?.id)
     assertEquals(10, controller.playbackState.value.queue.size)
+    assertEquals(activeTrackId, controller.playbackState.value.queue.first().id)
+
+    // 6. Switching OFF, selecting a middle ordered track (index 5 = t5), and toggling shuffle ON
+    //    pins t5 at index 0 (#1) while shuffling tracks 1..9 underneath
+    controller.toggleShuffle()
+    controller.playTrackAt(5)
+    assertEquals("t5", controller.playbackState.value.currentTrack?.id)
+    assertEquals(5, controller.playbackState.value.currentIndex)
+    controller.toggleShuffle()
+    assertTrue(controller.playbackState.value.shuffle)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+    assertEquals("t5", controller.playbackState.value.currentTrack?.id)
+    assertEquals("t5", controller.playbackState.value.queue.first().id)
+    assertEquals(tracks.map { it.id }.toSet() + setOf("t8", "t9"), controller.playbackState.value.queue.map { it.id }.toSet())
 
     controller.close()
   }

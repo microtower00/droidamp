@@ -40,10 +40,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -147,6 +149,8 @@ fun PlaylistEditorView(
   showBottomActionBar: Boolean = true,
   queueTapAction: QueueTapAction = QueueTapAction.DOUBLE_TAP,
   hapticFeedbackEnabled: Boolean = true,
+  isShuffleEnabled: Boolean = false,
+  shuffleScrollEpoch: Int = 0,
   onMoveTrack: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
   onMoveTracksStep: (anchorIndex: Int, delta: Int) -> Boolean = { _, _ -> false },
 ) {
@@ -169,6 +173,8 @@ fun PlaylistEditorView(
   var dragOffsetY by remember { mutableFloatStateOf(0f) }
   var settlingIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
   val settleOffsetAnim = remember { Animatable(0f) }
+  var lastHandledShuffleEpoch by rememberSaveable { mutableIntStateOf(shuffleScrollEpoch) }
+  var randomizeScrollEpoch by remember { mutableIntStateOf(0) }
   val latestEntries by rememberUpdatedState(filteredEntries)
   val latestOnMoveTrack by rememberUpdatedState(onMoveTrack)
   val latestOnMoveTracksStep by rememberUpdatedState(onMoveTracksStep)
@@ -215,6 +221,27 @@ fun PlaylistEditorView(
     if (showJumpFilter) {
       jumpFocusRequester.requestFocus()
       keyboardController?.show()
+    }
+  }
+
+  LaunchedEffect(shuffleScrollEpoch, queue, currentIndex) {
+    if (shuffleScrollEpoch != lastHandledShuffleEpoch) {
+      lastHandledShuffleEpoch = shuffleScrollEpoch
+      if (jumpFilterQuery.isBlank() && filteredEntries.isNotEmpty()) {
+        val targetIdx =
+          if (isShuffleEnabled) {
+            0
+          } else {
+            (currentIndex - 1).coerceIn(0, filteredEntries.lastIndex)
+          }
+        listState.scrollToItem(targetIdx)
+      }
+    }
+  }
+
+  LaunchedEffect(randomizeScrollEpoch, queue) {
+    if (randomizeScrollEpoch > 0 && jumpFilterQuery.isBlank() && filteredEntries.isNotEmpty()) {
+      listState.scrollToItem(0)
     }
   }
 
@@ -700,7 +727,10 @@ fun PlaylistEditorView(
                 MicroMenuAction("SORT BY TITLE") { onSortQueue(PlaylistSortOrder.TITLE) },
                 MicroMenuAction("SORT BY FILE") { onSortQueue(PlaylistSortOrder.FILENAME) },
                 MicroMenuAction("REVERSE QUEUE", onReverseQueue),
-                MicroMenuAction("RANDOMIZE", onRandomizeQueue),
+                MicroMenuAction("RANDOMIZE") {
+                  randomizeScrollEpoch++
+                  onRandomizeQueue()
+                },
               ),
             onDismiss = onDismissMicroMenu,
           )

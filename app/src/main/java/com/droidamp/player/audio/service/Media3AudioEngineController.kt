@@ -714,13 +714,21 @@ class Media3AudioEngineController(
     var updatedIndex = -1
     _playbackState.update { state ->
       if (state.queue.size <= 1) return@update state
-      val currentId = state.currentTrack?.id
-      val shuffled = state.queue.shuffled(random)
-      val newIdx = shuffled.indexOfFirst { it.id == currentId }.let { if (it >= 0) it else 0 }
-      updatedQueue = shuffled
-      unshuffledQueue = shuffled
-      updatedIndex = newIdx
-      state.copy(queue = shuffled, currentIndex = newIdx)
+      if (state.currentIndex in state.queue.indices) {
+        val current = state.queue[state.currentIndex]
+        val rest = state.queue.filterIndexed { idx, _ -> idx != state.currentIndex }.shuffled(random)
+        val shuffled = listOf(current) + rest
+        updatedQueue = shuffled
+        unshuffledQueue = shuffled
+        updatedIndex = 0
+        state.copy(queue = shuffled, currentIndex = 0)
+      } else {
+        val shuffled = state.queue.shuffled(random)
+        updatedQueue = shuffled
+        unshuffledQueue = shuffled
+        updatedIndex = 0
+        state.copy(queue = shuffled, currentIndex = 0)
+      }
     }
     updatedQueue?.let {
       pendingShuffledNextIndex = null

@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -172,6 +173,15 @@ fun UnifiedQueueLibraryPanel(
         settingsSlideProgress.animateTo(0f, DroidAmpMotion.SettingsCloseFloatSpec)
       }
       renderSettingsLayer = false
+    }
+  }
+
+  var shuffleScrollEpoch by remember { mutableIntStateOf(0) }
+  var lastObservedShuffle by remember { mutableStateOf(playbackState.shuffle) }
+  LaunchedEffect(playbackState.shuffle) {
+    if (playbackState.shuffle != lastObservedShuffle) {
+      lastObservedShuffle = playbackState.shuffle
+      shuffleScrollEpoch++
     }
   }
 
@@ -420,6 +430,8 @@ fun UnifiedQueueLibraryPanel(
                     onLoadPlaylist = onLoadPlaylist,
                     queueTapAction = queueTapAction,
                     hapticFeedbackEnabled = hapticFeedbackEnabled,
+                    isShuffleEnabled = playbackState.shuffle,
+                    shuffleScrollEpoch = shuffleScrollEpoch,
                     onMoveTrack = onMoveTrack,
                     onMoveTracksStep = onMoveTracksStep,
                   )
