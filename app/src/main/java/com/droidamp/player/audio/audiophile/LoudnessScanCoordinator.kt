@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
@@ -51,11 +52,16 @@ class LoudnessScanCoordinator(
   val trackCachedEvents: SharedFlow<CachedLoudnessEntry> = _trackCachedEvents.asSharedFlow()
 
   private var activeScanJob: Job? = null
+  @Volatile
   private var libraryScanActive = false
 
   init {
-    cache.ensureLoaded()
-    _progress.value = _progress.value.copy(cachedTrackCount = cache.cachedCount.value)
+    scope.launch(ioDispatcher) {
+      cache.ensureLoaded()
+      _progress.update { current ->
+        if (current.isScanning) current else current.copy(cachedTrackCount = cache.cachedCount.value)
+      }
+    }
   }
 
   fun lookupReplayGain(track: AudioTrack?): ReplayGainMetadata {
@@ -90,17 +96,15 @@ class LoudnessScanCoordinator(
     }
     if (libraryScanActive) return
 
-    val orderedTracks = buildQueueScanOrder(queueTracks, currentIndex)
-    val uncached = orderedTracks.filter { !cache.contains(it.uriString, it.durationMs) }
-    if (uncached.isEmpty()) {
-      activeScanJob?.cancel()
-      activeScanJob = null
-      emitIdle()
-      return
-    }
-
     activeScanJob?.cancel()
     activeScanJob = scope.launch(ioDispatcher) {
+      cache.ensureLoaded()
+      val orderedTracks = buildQueueScanOrder(queueTracks, currentIndex)
+      val uncached = orderedTracks.filter { !cache.contains(it.uriString, it.durationMs) }
+      if (uncached.isEmpty()) {
+        emitIdle()
+        return@launch
+      }
       runScanPass(
         mode = LoudnessScanMode.SMART_QUEUE,
         tracks = uncached,
@@ -111,16 +115,16 @@ class LoudnessScanCoordinator(
 
   fun startLibraryScan(allLibraryTracks: List<AudioTrack>) {
     if (!AudiophileFeatureFlags.ENABLE_EBU_R128_SCANNER) return
-    val uncached = allLibraryTracks.filter { !cache.contains(it.uriString, it.durationMs) }
     activeScanJob?.cancel()
-    if (uncached.isEmpty()) {
-      libraryScanActive = false
-      emitIdle()
-      return
-    }
     libraryScanActive = true
     activeScanJob = scope.launch(ioDispatcher) {
       try {
+        cache.ensureLoaded()
+        val uncached = allLibraryTracks.filter { !cache.contains(it.uriString, it.durationMs) }
+        if (uncached.isEmpty()) {
+          emitIdle()
+          return@launch
+        }
         runScanPass(
           mode = LoudnessScanMode.LIBRARY,
           tracks = uncached,
@@ -140,8 +144,10 @@ class LoudnessScanCoordinator(
   }
 
   fun clearCache() {
-    cache.clear()
-    _progress.value = _progress.value.copy(cachedTrackCount = 0)
+    scope.launch(ioDispatcher) {
+      cache.clear()
+      _progress.update { it.copy(cachedTrackCount = 0) }
+    }
   }
 
   private suspend fun runScanPass(

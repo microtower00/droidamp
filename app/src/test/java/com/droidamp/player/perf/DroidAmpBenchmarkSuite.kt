@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.droidamp.player.audio.audiophile.AutoEqTxtCodec
 import com.droidamp.player.audio.audiophile.EbuR128Analyzer
 import com.droidamp.player.audio.audiophile.EbuR128Session
 import com.droidamp.player.audio.audiophile.LoudnessMetadataCache
@@ -25,33 +26,70 @@ import com.droidamp.player.audio.service.CrossfadeController
 import com.droidamp.player.audio.service.DroidAmpDspChain
 import com.droidamp.player.audio.service.DspPreferencesStore
 import com.droidamp.player.audio.service.Media3AudioEngineController
+import com.droidamp.player.domain.contract.AutoEqRule
 import com.droidamp.player.domain.model.AudioTrack
+import com.droidamp.player.domain.model.ChannelMode
+import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqualizerState
+import com.droidamp.player.domain.model.FolderEntry
 import com.droidamp.player.domain.model.PlaybackState
+import com.droidamp.player.domain.model.PlaylistSortOrder
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.ReplayGainMode
+import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.VisualizerMode
 import com.droidamp.player.domain.model.WinampEqSpec
 import com.droidamp.player.domain.model.formatWinampDuration
+import com.droidamp.player.interop.AutoEqMatcher
+import com.droidamp.player.interop.WinampPlaylistCodec
+import com.droidamp.player.skin.wsz.WszArchiveParser
+import com.droidamp.player.storage.AudioMetadataExtractor
+import com.droidamp.player.storage.AudioMetadataProbe
+import com.droidamp.player.storage.CachedLibrarySnapshot
 import com.droidamp.player.storage.LibraryCacheStorage
+import com.droidamp.player.storage.LibraryMetadataCache
+import com.droidamp.player.storage.MediaStoreAudioRecord
+import com.droidamp.player.storage.MediaStoreGateway
+import com.droidamp.player.storage.MediaStoreMusicSourceRepository
+import com.droidamp.player.storage.MediaStorePlaylistFileRecord
+import com.droidamp.player.storage.MediaStorePlaylistRecord
+import com.droidamp.player.storage.ProbedAudioMetadata
+import com.droidamp.player.storage.SafDocumentNode
+import com.droidamp.player.storage.SafMusicSourceRepository
+import com.droidamp.player.storage.SafTreeGateway
+import com.droidamp.player.storage.StoragePreferencesStore
+import com.droidamp.player.storage.SwitchingMusicSourceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * Repeatable JVM benchmark & regression-budget suite for DroidAmp performance/power KPIs.
@@ -188,10 +226,15 @@ class DroidAmpBenchmarkSuite {
     val itersPerRound = if (fullMode) 400 else 40
     val ebuSec = if (fullMode) 180 else 10
     val formatIters = if (fullMode) 10_000 else 1_000
+    val storageTracks = if (fullMode) 10_000 else 500
+    val storagePlTracks = if (fullMode) 5_000 else 400
+    val storagePlEntries = if (fullMode) 500 else 50
+    val playlistCodecTracks = if (fullMode) 5_000 else 400
+    val queueTracks = if (fullMode) 5_000 else 400
 
-    val results = ArrayList<BenchmarkResult>(15)
+    val results = ArrayList<BenchmarkResult>(30)
 
-    // --- Category 1: Power & Wakeup Budgets ---
+    // --- Category 1: Power & Wakeups Budgets ---
     results += benchmarkBackgroundIdleWakeups()
     results += benchmarkBackgroundCrossfadeWakeups()
     results += benchmarkDeckHiddenVisualizerPolls()
@@ -260,15 +303,41 @@ class DroidAmpBenchmarkSuite {
     // --- Category 5: UI Row Micro-Cost ---
     results += benchmarkFormatDurationAndSampleRate(warmupIters, rounds, formatIters)
 
+    // --- Category 6: Cold Start & Duplicate I/O ---
+    results += benchmarkStartupColdCacheLoads()
+
+    // --- Category 7: Storage Cache & Indexing ---
+    val (cacheSaveMetric, cacheLoadMetric) = benchmarkLibraryCacheSaveAndLoad(fullMode, storageTracks)
+    results += cacheSaveMetric
+    results += cacheLoadMetric
+    results += benchmarkMediaStoreTreeBuild(fullMode, storageTracks)
+    results += benchmarkMediaStorePlaylistResolve(fullMode, storagePlTracks, storagePlEntries)
+
+    // --- Category 8: Skin Archive Parsing ---
+    val wszFixture = buildBenchmarkWszArchiveBytes()
+    results += benchmarkWszParseFull(fullMode, wszFixture)
+    results += benchmarkWszPreviewHeaderParse(fullMode, wszFixture)
+
+    // --- Category 9: Interop Parsers & Matchers ---
+    results += benchmarkPlaylistM3u8Codec(fullMode, playlistCodecTracks)
+    results += benchmarkPlaylistPlsCodec(fullMode, playlistCodecTracks)
+    results += benchmarkAutoEqMatcher200Rules(fullMode)
+    results += benchmarkAutoEqTxtCodecParse(fullMode)
+
+    // --- Category 10: Large Queue Operations ---
+    results += benchmarkQueueSort(fullMode, queueTracks)
+    results += benchmarkQueueRandomize(fullMode, queueTracks)
+    results += benchmarkQueueCrop(fullMode, queueTracks)
+
     printConsoleReport(results, fullMode)
     System.getProperty("droidamp.benchmark.out")?.takeIf { it.isNotBlank() }?.let { outPath ->
       writeJsonReport(File(outPath), results, fullMode)
     }
 
-    // Deterministic counters (wakeups, polls, flash writes/KB) are asserted in every run.
+    // Deterministic counters (wakeups, polls, flash writes/KB, startup loads) are asserted in every run.
     // Warmed latency & allocation budgets require JIT warmup and are enforced in fullMode.
     for (r in results) {
-      val isDeterministic = r.id.startsWith("power.") || r.id.startsWith("io.")
+      val isDeterministic = r.id.startsWith("power.") || r.id.startsWith("io.") || r.id.startsWith("startup.")
       assertTrue("Benchmark ${r.id} produced non-finite value=${r.value}", r.value.isFinite() && r.value >= 0.0)
       if (isDeterministic || fullMode) {
         assertTrue(
@@ -765,6 +834,805 @@ class DroidAmpBenchmarkSuite {
       allocBudgetBytes = 256L,
       notes = "10,000 calls to formatWinampDuration + sampleRateKhzDisplay (zero Formatter/regex)",
     )
+  }
+
+  private fun benchmarkStartupColdCacheLoads(): BenchmarkResult {
+    var readCount = 0
+    runBlocking {
+      val savedDeferred = CompletableDeferred<Unit>()
+      var countReads = false
+      val countingStorage = object : LibraryCacheStorage {
+        private val map = HashMap<String, String>()
+        override fun readText(key: String): String? {
+          if (countReads) readCount++
+          return map[key]
+        }
+        override fun writeText(key: String, content: String) {
+          map[key] = content
+          if (countReads) savedDeferred.complete(Unit)
+        }
+        override fun delete(key: String) {
+          map.remove(key)
+        }
+      }
+      val cache = LibraryMetadataCache(countingStorage)
+      val treeUri = "content://tree/coldMusic"
+      val rootDocUri = "content://tree/coldMusic/document/root"
+      val seededTracks = (0 until 20).map { i -> testTrack("cold-$i", 180_000L) }
+      cache.save(
+        CachedLibrarySnapshot(
+          backend = StorageBackend.SAF,
+          roots = listOf(FolderEntry(treeUri, "ColdMusic", listOf("ColdMusic"), 20, 0)),
+          tracks = seededTracks,
+          updatedAtEpochMs = 1_700_000_000L,
+        ),
+      )
+
+      val safGateway = object : SafTreeGateway {
+        private val children = seededTracks.map { t ->
+          SafDocumentNode(t.uriString, t.fileName, false, "audio/flac")
+        }
+        override fun takePersistablePermission(treeUriString: String): Boolean = true
+        override fun releasePersistablePermission(treeUriString: String) {}
+        override fun getPersistedReadTreeUris(): Set<String> = setOf(treeUri)
+        override fun isTreeAccessible(treeUriString: String): Boolean = treeUriString == treeUri
+        override fun getTreeRootNode(treeUriString: String): SafDocumentNode =
+          SafDocumentNode(rootDocUri, "ColdMusic", true)
+        override fun listChildren(treeUriString: String, directoryUriString: String): List<SafDocumentNode>? =
+          if (directoryUriString == rootDocUri) children else emptyList()
+        override fun readTextFile(documentUriString: String): String? = null
+        override fun writeTextFile(
+          treeUriString: String,
+          directoryUriString: String,
+          fileName: String,
+          mimeType: String,
+          content: String,
+        ): SafDocumentNode? = null
+      }
+      val msGateway = object : MediaStoreGateway {
+        override fun hasAudioReadPermission(): Boolean = false
+        override fun queryAudioTracks(): List<MediaStoreAudioRecord> = emptyList()
+        override fun queryPlaylists(): List<MediaStorePlaylistRecord> = emptyList()
+        override fun queryPlaylistFiles(): List<MediaStorePlaylistFileRecord> = emptyList()
+        override fun readTextFile(uriOrPath: String): String? = null
+        override fun writeM3u8PlaylistFile(fileName: String, content: String): MediaStorePlaylistFileRecord? = null
+      }
+
+      val dataScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+      val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+      try {
+        val prefFile = File(tempFolder.root, "bench_cold_cache.preferences_pb")
+        prefFile.delete()
+        val ds = PreferenceDataStoreFactory.create(
+          corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+          scope = dataScope,
+          produceFile = { prefFile },
+        )
+        val prefsStore = StoragePreferencesStore(ds)
+        prefsStore.setStorageBackend(StorageBackend.SAF)
+        prefsStore.addSafRoot(treeUri, "ColdMusic")
+
+        val extractor = AudioMetadataExtractor(
+          probe = object : AudioMetadataProbe {
+            override fun probe(uriString: String): ProbedAudioMetadata? = null
+          },
+          ioDispatcher = Dispatchers.Unconfined,
+        )
+        val safRepo = SafMusicSourceRepository(
+          gateway = safGateway,
+          preferencesStore = prefsStore,
+          metadataExtractor = extractor,
+          scope = repoScope,
+          ioDispatcher = Dispatchers.Default,
+        )
+        val msRepo = MediaStoreMusicSourceRepository(
+          gateway = msGateway,
+          metadataExtractor = extractor,
+          ioDispatcher = Dispatchers.Default,
+        )
+
+        countReads = true
+        SwitchingMusicSourceRepository(
+          safRepository = safRepo,
+          mediaStoreRepository = msRepo,
+          preferencesStore = prefsStore,
+          scope = repoScope,
+          metadataCache = cache,
+          ioDispatcher = Dispatchers.Default,
+        )
+        withTimeout(5_000L) {
+          savedDeferred.await()
+        }
+      } finally {
+        repoScope.cancel()
+        dataScope.cancel()
+      }
+    }
+    return BenchmarkResult(
+      id = "startup.cold_cache_loads",
+      category = "Cold Start & I/O",
+      value = readCount.toDouble(),
+      unit = "loads",
+      allocBytes = -1L,
+      lowerIsBetter = true,
+      budget = 1.0,
+      allocBudgetBytes = null,
+      notes = "Metadata cache TSV loads during cold start + initial reconcile (target: 1)",
+    )
+  }
+
+  private fun benchmarkLibraryCacheSaveAndLoad(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): Pair<BenchmarkResult, BenchmarkResult> {
+    val map = HashMap<String, String>(4)
+    val storage = object : LibraryCacheStorage {
+      override fun readText(key: String): String? = map[key]
+      override fun writeText(key: String, content: String) {
+        map[key] = content
+      }
+      override fun delete(key: String) {
+        map.remove(key)
+      }
+    }
+    val cache = LibraryMetadataCache(storage)
+    val roots = listOf(
+      FolderEntry("content://tree/music", "Music Collection", listOf("Music Collection"), trackCount, 400),
+    )
+    val tracks = (0 until trackCount).map { i ->
+      val folderIdx = i / 25
+      val needsEscape = (i % 20 == 0)
+      AudioTrack(
+        id = "ms-$i",
+        uriString = "content://media/external/audio/media/$i",
+        title = if (needsEscape) "Title %$i\tEdit" else "Track Number $i",
+        artist = "Artist ${folderIdx / 2}",
+        album = "Album $folderIdx",
+        fileName = "%02d_track_%05d.flac".format(Locale.US, (i % 25) + 1, i),
+        folderPath = "Music/Artist_${folderIdx / 2}/Album_$folderIdx",
+        durationMs = 180_000L + (i % 90) * 1_000L,
+        bitrateKbps = 960,
+        sampleRateHz = if (i % 4 == 0) 96_000 else 44_100,
+        channelMode = if (i % 17 == 0) ChannelMode.MONO else ChannelMode.STEREO,
+      )
+    }
+    val snapshot = CachedLibrarySnapshot(
+      backend = StorageBackend.SAF,
+      roots = roots,
+      tracks = tracks,
+      updatedAtEpochMs = 1_700_000_000L,
+    )
+
+    val warmup = if (fullMode) 15 else 2
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 8 else 2
+
+    val (saveNs, saveAlloc) = measureLoop(warmup, rounds, iters) {
+      cache.save(snapshot)
+      blackhole = (map["saf_index.tsv"]?.length ?: 0).toDouble()
+    }
+    val (loadNs, loadAlloc) = measureLoop(warmup, rounds, iters) {
+      val loaded = cache.load(StorageBackend.SAF)!!
+      blackhole = loaded.tracks.size.toDouble()
+    }
+
+    val saveResult = BenchmarkResult(
+      id = "storage.cache_save_10k_ms",
+      category = "Storage Cache & Indexing",
+      value = saveNs / 1_000_000.0,
+      unit = "ms/10k",
+      allocBytes = saveAlloc,
+      lowerIsBetter = true,
+      budget = 1_500.0,
+      allocBudgetBytes = null,
+      notes = "LibraryMetadataCache.save TSV serialization ($trackCount tracks)",
+    )
+    val loadResult = BenchmarkResult(
+      id = "storage.cache_load_10k_ms",
+      category = "Storage Cache & Indexing",
+      value = loadNs / 1_000_000.0,
+      unit = "ms/10k",
+      allocBytes = loadAlloc,
+      lowerIsBetter = true,
+      budget = 1_500.0,
+      allocBudgetBytes = null,
+      notes = "LibraryMetadataCache.load TSV deserialization ($trackCount tracks)",
+    )
+    return saveResult to loadResult
+  }
+
+  private fun benchmarkMediaStoreTreeBuild(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): BenchmarkResult {
+    val records = buildMediaStoreRecords(trackCount)
+    val gateway = object : MediaStoreGateway {
+      override fun hasAudioReadPermission(): Boolean = true
+      override fun queryAudioTracks(): List<MediaStoreAudioRecord> = records
+      override fun queryPlaylists(): List<MediaStorePlaylistRecord> = emptyList()
+      override fun queryPlaylistFiles(): List<MediaStorePlaylistFileRecord> = emptyList()
+      override fun readTextFile(uriOrPath: String): String? = null
+      override fun writeM3u8PlaylistFile(fileName: String, content: String): MediaStorePlaylistFileRecord? = null
+    }
+    val directDispatcher = object : CoroutineDispatcher() {
+      override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
+    }
+    val extractor = AudioMetadataExtractor(
+      probe = object : AudioMetadataProbe {
+        override fun probe(uriString: String): ProbedAudioMetadata? = null
+      },
+      ioDispatcher = directDispatcher,
+    )
+    val repo = MediaStoreMusicSourceRepository(
+      gateway = gateway,
+      metadataExtractor = extractor,
+      ioDispatcher = directDispatcher,
+    )
+
+    val warmup = if (fullMode) 15 else 2
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 6 else 2
+
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      runBlocking {
+        repo.refreshRoots()
+        blackhole = repo.linkedRoots.value.firstOrNull()?.subfolderCount?.toDouble() ?: 0.0
+      }
+    }
+    return BenchmarkResult(
+      id = "storage.ms_tree_10k_ms",
+      category = "Storage Cache & Indexing",
+      value = medianNs / 1_000_000.0,
+      unit = "ms/10k",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 1_500.0,
+      allocBudgetBytes = null,
+      notes = "MediaStore buildVirtualTree across $trackCount tracks in ~400 folders",
+    )
+  }
+
+  private fun benchmarkMediaStorePlaylistResolve(
+    fullMode: Boolean,
+    trackCount: Int,
+    entryCount: Int,
+  ): BenchmarkResult {
+    val records = buildMediaStoreRecords(trackCount)
+    val playlistContent = buildString(entryCount * 64) {
+      append("#EXTM3U\n")
+      for (i in 0 until entryCount) {
+        val targetIdx = (i * (trackCount / entryCount)).coerceAtMost(trackCount - 1)
+        val rec = records[targetIdx]
+        val relNoPrefix = rec.relativePath.removePrefix("Music/").replace('/', '\\')
+        when (i % 4) {
+          0 -> append("../").append(rec.relativePath.removePrefix("Music/")).append(rec.displayName).append('\n')
+          1 -> append(relNoPrefix).append(rec.displayName).append('\n')
+          2 -> append("Music/").append(rec.relativePath.removePrefix("Music/")).append(rec.displayName).append('\n')
+          else -> append("MissingFolder/nonexistent_track_").append(i).append(".flac\n")
+        }
+      }
+    }
+    val plRecord = MediaStorePlaylistFileRecord(
+      id = "ms-file:bench.m3u8",
+      uriString = "/storage/emulated/0/Music/Playlists/bench.m3u8",
+      name = "bench.m3u8",
+      format = "m3u8",
+      folderPath = "/storage/emulated/0/Music/Playlists",
+    )
+    val gateway = object : MediaStoreGateway {
+      override fun hasAudioReadPermission(): Boolean = true
+      override fun queryAudioTracks(): List<MediaStoreAudioRecord> = records
+      override fun queryPlaylists(): List<MediaStorePlaylistRecord> = emptyList()
+      override fun queryPlaylistFiles(): List<MediaStorePlaylistFileRecord> = listOf(plRecord)
+      override fun readTextFile(uriOrPath: String): String? =
+        if (uriOrPath == plRecord.uriString) playlistContent else null
+      override fun writeM3u8PlaylistFile(fileName: String, content: String): MediaStorePlaylistFileRecord? = null
+    }
+    val directDispatcher = object : CoroutineDispatcher() {
+      override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
+    }
+    val extractor = AudioMetadataExtractor(
+      probe = object : AudioMetadataProbe {
+        override fun probe(uriString: String): ProbedAudioMetadata? = null
+      },
+      ioDispatcher = directDispatcher,
+    )
+    val repo = MediaStoreMusicSourceRepository(
+      gateway = gateway,
+      metadataExtractor = extractor,
+      ioDispatcher = directDispatcher,
+    )
+
+    val warmup = if (fullMode) 5 else 1
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 3 else 1
+
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      runBlocking {
+        val resolved = repo.resolvePlaylistTracks(plRecord.id)
+        blackhole = resolved.size.toDouble()
+      }
+    }
+    return BenchmarkResult(
+      id = "storage.ms_pl_resolve_500_ms",
+      category = "Storage Cache & Indexing",
+      value = medianNs / 1_000_000.0,
+      unit = "ms/500",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 5_000.0,
+      allocBudgetBytes = null,
+      notes = "MediaStore resolvePlaylistTracks ($entryCount M3U entries against $trackCount tracks)",
+    )
+  }
+
+  private fun benchmarkWszParseFull(
+    fullMode: Boolean,
+    zipBytes: ByteArray,
+  ): BenchmarkResult {
+    val warmup = if (fullMode) 200 else 10
+    val rounds = if (fullMode) 7 else 3
+    val iters = if (fullMode) 40 else 10
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      val archive = WszArchiveParser.parse(zipBytes)
+      blackhole = (archive.entries.size + archive.sprites.size).toDouble()
+    }
+    return BenchmarkResult(
+      id = "skin.wsz_parse_full_us",
+      category = "Skin Parsing & Assets",
+      value = medianNs / 1_000.0,
+      unit = "us/wsz",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 50_000.0,
+      allocBudgetBytes = null,
+      notes = "WszArchiveParser.parse full augmented .wsz (manifest + 8 BMPs + 12 PNGs + 6 ignored)",
+    )
+  }
+
+  private fun benchmarkWszPreviewHeaderParse(
+    fullMode: Boolean,
+    zipBytes: ByteArray,
+  ): BenchmarkResult {
+    val warmup = if (fullMode) 200 else 10
+    val rounds = if (fullMode) 7 else 3
+    val iters = if (fullMode) 40 else 10
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      // Pre-Cycle 6 baseline uses WszArchiveParser.parse(zipBytes); Cycle 6 switches to parseHeaderAndPreviewOnly.
+      val archive = WszArchiveParser.parse(zipBytes)
+      blackhole = (archive.entries.size + (archive.manifestRawBytes?.size ?: 0)).toDouble()
+    }
+    return BenchmarkResult(
+      id = "skin.wsz_preview_header_us",
+      category = "Skin Parsing & Assets",
+      value = medianNs / 1_000.0,
+      unit = "us/wsz",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 50_000.0,
+      allocBudgetBytes = null,
+      notes = "Skin browser preview header parse (full parse baseline -> preview-only in Cycle 6)",
+    )
+  }
+
+  private fun benchmarkPlaylistM3u8Codec(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): BenchmarkResult {
+    val codec = WinampPlaylistCodec()
+    val tracks = (0 until trackCount).map { i ->
+      AudioTrack(
+        id = "pl-$i",
+        uriString = if (i % 5 == 0) "" else "content://tree/music/Artist_${i / 20}/track_$i.flac",
+        title = if (i % 15 == 0) "Song  #$i\r\nEdit" else "Song #$i",
+        artist = "Artist ${i / 20}",
+        fileName = "track_$i.flac",
+        folderPath = if (i % 5 == 0) "Music\\Artist_${i / 20}" else "Music/Artist_${i / 20}",
+        durationMs = 210_000L + (i % 100) * 1_000L,
+      )
+    }
+    val warmup = if (fullMode) 60 else 4
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 25 else 5
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      val text = codec.encodeM3u8(tracks)
+      val parsed = codec.parseM3u(text)
+      blackhole = parsed.size.toDouble()
+    }
+    return BenchmarkResult(
+      id = "interop.m3u8_5k_us",
+      category = "Interop & Parsers",
+      value = medianNs / 1_000.0,
+      unit = "us/5k",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 200_000.0,
+      allocBudgetBytes = null,
+      notes = "WinampPlaylistCodec encodeM3u8 + parseM3u round-trip ($trackCount tracks)",
+    )
+  }
+
+  private fun benchmarkPlaylistPlsCodec(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): BenchmarkResult {
+    val codec = WinampPlaylistCodec()
+    val tracks = (0 until trackCount).map { i ->
+      AudioTrack(
+        id = "pls-$i",
+        uriString = "content://tree/music/Album_${i / 16}/track_$i.mp3",
+        title = if (i % 12 == 0) "Live  Track $i\nRemix" else "Live Track $i",
+        artist = "Band ${i / 16}",
+        fileName = "track_$i.mp3",
+        folderPath = "Music/Album_${i / 16}",
+        durationMs = 195_000L,
+      )
+    }
+    val warmup = if (fullMode) 60 else 4
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 25 else 5
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      val text = codec.encodePls(tracks)
+      val parsed = codec.parsePls(text)
+      blackhole = parsed.size.toDouble()
+    }
+    return BenchmarkResult(
+      id = "interop.pls_5k_us",
+      category = "Interop & Parsers",
+      value = medianNs / 1_000.0,
+      unit = "us/5k",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 300_000.0,
+      allocBudgetBytes = null,
+      notes = "WinampPlaylistCodec encodePls + parsePls round-trip ($trackCount tracks)",
+    )
+  }
+
+  private fun benchmarkAutoEqMatcher200Rules(fullMode: Boolean): BenchmarkResult {
+    val matcher = AutoEqMatcher()
+    val rules = (0 until 200).map { i ->
+      val pattern = when {
+        i == 195 -> "Electronic/Daft Punk - Discovery"
+        i % 4 == 0 -> "content://com.android.externalstorage.documents/tree/primary:Music/Rock/Band_$i"
+        i % 4 == 1 -> "Genres\\Jazz\\Artist_$i\\Album_$i"
+        i % 4 == 2 -> "Synthwave/Artist_$i"
+        else -> "Random Track Title $i"
+      }
+      AutoEqRule(pattern = pattern, preset = ClassicWinampPresets.ALL[i % ClassicWinampPresets.ALL.size])
+    }
+    val matchTrack = AudioTrack(
+      id = "aeq-1",
+      uriString = "content://com.android.externalstorage.documents/tree/primary:Music/Electronic/Daft%20Punk%20-%20Discovery/01_one_more_time.flac",
+      title = "One More Time",
+      artist = "Daft Punk",
+      album = "Discovery",
+      fileName = "01_one_more_time.flac",
+      folderPath = "Music/Electronic/Daft Punk - Discovery",
+      durationMs = 320_000L,
+    )
+    val missTrack = matchTrack.copy(
+      id = "aeq-miss",
+      uriString = "file:///storage/emulated/0/Music/Ambient/Unknown/09_void.flac",
+      title = "Void",
+      folderPath = "Music/Ambient/Unknown",
+      fileName = "09_void.flac",
+    )
+
+    val warmup = if (fullMode) 500 else 20
+    val rounds = if (fullMode) 7 else 3
+    val iters = if (fullMode) 150 else 20
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      val hit = matcher.resolveForTrack(matchTrack, rules, ClassicWinampPresets.ALL)
+      val miss = matcher.resolveForTrack(missTrack, rules, ClassicWinampPresets.ALL)
+      blackhole = ((hit?.name?.length ?: 0) + (miss?.name?.length ?: 0)).toDouble()
+    }
+    return BenchmarkResult(
+      id = "interop.autoeq_200rules_us",
+      category = "Interop & Parsers",
+      value = medianNs / 1_000.0,
+      unit = "us/lookup",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 25_000.0,
+      allocBudgetBytes = null,
+      notes = "AutoEqMatcher hit + miss lookup across 200 rules",
+    )
+  }
+
+  private fun benchmarkAutoEqTxtCodecParse(fullMode: Boolean): BenchmarkResult {
+    val profileTxt = buildString {
+      append("Preamp: -6.2 dB\n")
+      val freqs = doubleArrayOf(
+        24.0, 42.0, 68.0, 105.0, 160.0, 250.0, 400.0, 630.0, 1000.0, 1500.0,
+        2200.0, 3100.0, 4200.0, 5600.0, 7200.0, 8800.0, 10500.0, 12800.0, 15400.0, 18200.0,
+      )
+      for (i in freqs.indices) {
+        val type = when (i) {
+          0 -> "LSC"
+          freqs.lastIndex -> "HSC"
+          else -> "PK"
+        }
+        val gain = ((i % 7) - 3) * 1.4
+        val q = 0.71 + (i % 5) * 0.45
+        append(
+          String.format(
+            Locale.US,
+            "Filter %d: ON %s Fc %.1f Hz Gain %.1f dB Q %.2f\n",
+            i + 1,
+            type,
+            freqs[i],
+            gain,
+            q,
+          ),
+        )
+      }
+    }
+    val warmup = if (fullMode) 500 else 20
+    val rounds = if (fullMode) 7 else 3
+    val iters = if (fullMode) 150 else 20
+    val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
+      val parsed = AutoEqTxtCodec.parse(profileTxt, "Sennheiser HD 650 Harman Target")!!
+      blackhole = parsed.bands.size.toDouble() + parsed.preampDb
+    }
+    return BenchmarkResult(
+      id = "interop.autoeq_txt_parse_us",
+      category = "Interop & Parsers",
+      value = medianNs / 1_000.0,
+      unit = "us/parse",
+      allocBytes = medianAlloc,
+      lowerIsBetter = true,
+      budget = 30_000.0,
+      allocBudgetBytes = null,
+      notes = "AutoEqTxtCodec.parse + 200-bin headroom sweep (20 PEQ bands)",
+    )
+  }
+
+  private fun benchmarkQueueSort(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): BenchmarkResult {
+    val shuffledTracks = (0 until trackCount)
+      .map { i -> testTrack("q-%05d".format(Locale.US, i), 180_000L) }
+      .shuffled(Random(42))
+
+    val warmup = if (fullMode) 20 else 2
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 10 else 2
+
+    return withBenchmarkController("bench_q_sort.preferences_pb") { controller ->
+      val (medianNs, medianAlloc) = measureSetupAndBlock(
+        warmupIters = warmup,
+        rounds = rounds,
+        itersPerRound = iters,
+        setup = { controller.replaceQueue(shuffledTracks, startIndex = 123.coerceAtMost(trackCount - 1), autoPlay = false) },
+        block = {
+          controller.sortQueue(PlaylistSortOrder.TITLE)
+          blackhole = controller.playbackState.value.currentIndex.toDouble()
+        },
+      )
+      BenchmarkResult(
+        id = "queue.sort_5k_ms",
+        category = "Large Queue Operations",
+        value = medianNs / 1_000_000.0,
+        unit = "ms/5k",
+        allocBytes = medianAlloc,
+        lowerIsBetter = true,
+        budget = 500.0,
+        allocBudgetBytes = null,
+        notes = "Media3AudioEngineController.sortQueue(TITLE) on $trackCount shuffled tracks",
+      )
+    }
+  }
+
+  private fun benchmarkQueueRandomize(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): BenchmarkResult {
+    val orderedTracks = (0 until trackCount).map { i -> testTrack("r-%05d".format(Locale.US, i), 180_000L) }
+    val warmup = if (fullMode) 20 else 2
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 10 else 2
+
+    return withBenchmarkController("bench_q_rand.preferences_pb") { controller ->
+      val (medianNs, medianAlloc) = measureSetupAndBlock(
+        warmupIters = warmup,
+        rounds = rounds,
+        itersPerRound = iters,
+        setup = { controller.replaceQueue(orderedTracks, startIndex = (trackCount / 4), autoPlay = false) },
+        block = {
+          controller.randomizeQueue()
+          blackhole = controller.playbackState.value.queue.size.toDouble()
+        },
+      )
+      BenchmarkResult(
+        id = "queue.randomize_5k_ms",
+        category = "Large Queue Operations",
+        value = medianNs / 1_000_000.0,
+        unit = "ms/5k",
+        allocBytes = medianAlloc,
+        lowerIsBetter = true,
+        budget = 200.0,
+        allocBudgetBytes = null,
+        notes = "Media3AudioEngineController.randomizeQueue() on $trackCount tracks",
+      )
+    }
+  }
+
+  private fun benchmarkQueueCrop(
+    fullMode: Boolean,
+    trackCount: Int,
+  ): BenchmarkResult {
+    val orderedTracks = (0 until trackCount).map { i -> testTrack("c-%05d".format(Locale.US, i), 180_000L) }
+    val keepSet = (0 until trackCount step 2).toHashSet()
+    val warmup = if (fullMode) 20 else 2
+    val rounds = if (fullMode) 5 else 2
+    val iters = if (fullMode) 10 else 2
+
+    return withBenchmarkController("bench_q_crop.preferences_pb") { controller ->
+      val (medianNs, medianAlloc) = measureSetupAndBlock(
+        warmupIters = warmup,
+        rounds = rounds,
+        itersPerRound = iters,
+        setup = { controller.replaceQueue(orderedTracks, startIndex = 10.coerceAtMost(trackCount - 1), autoPlay = false) },
+        block = {
+          controller.cropIndices(keepSet)
+          blackhole = controller.playbackState.value.queue.size.toDouble()
+        },
+      )
+      BenchmarkResult(
+        id = "queue.crop_5k_ms",
+        category = "Large Queue Operations",
+        value = medianNs / 1_000_000.0,
+        unit = "ms/5k",
+        allocBytes = medianAlloc,
+        lowerIsBetter = true,
+        budget = 200.0,
+        allocBudgetBytes = null,
+        notes = "Media3AudioEngineController.cropIndices(half) on $trackCount tracks",
+      )
+    }
+  }
+
+  private fun withBenchmarkController(
+    prefName: String,
+    run: (Media3AudioEngineController) -> BenchmarkResult,
+  ): BenchmarkResult = runBlocking {
+    val dataScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val prefFile = File(tempFolder.root, prefName)
+    prefFile.delete()
+    val dataStore = PreferenceDataStoreFactory.create(
+      corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+      scope = dataScope,
+      produceFile = { prefFile },
+    )
+    val controller = Media3AudioEngineController(
+      gateway = CountingGateway(),
+      preferencesStore = DspPreferencesStore(dataStore),
+      scope = ctrlScope,
+      random = Random(1337),
+    )
+    try {
+      controller.awaitInitialHydration()
+      run(controller)
+    } finally {
+      controller.close()
+      ctrlScope.cancel()
+      dataScope.cancel()
+    }
+  }
+
+  private fun buildMediaStoreRecords(trackCount: Int): List<MediaStoreAudioRecord> {
+    val artists = 20
+    val albumsPerArtist = 20 // 400 nested Artist/Album folders
+    return List(trackCount) { i ->
+      val folderNum = i % (artists * albumsPerArtist)
+      val artistIdx = folderNum / albumsPerArtist
+      val albumIdx = folderNum % albumsPerArtist
+      val relPath = "Music/Artist_%02d/Album_%02d/".format(Locale.US, artistIdx, albumIdx)
+      MediaStoreAudioRecord(
+        mediaId = i.toLong() + 1L,
+        contentUriString = "content://media/external/audio/media/${i + 1}",
+        displayName = "%02d_track_%05d.flac".format(Locale.US, (i % 25) + 1, i),
+        title = "Track $i",
+        artist = "Artist $artistIdx",
+        album = "Album $albumIdx",
+        durationMs = 180_000L,
+        relativePath = relPath,
+        dataPath = "/storage/emulated/0/${relPath}%02d_track_%05d.flac".format(Locale.US, (i % 25) + 1, i),
+        mimeType = "audio/flac",
+      )
+    }
+  }
+
+  private fun buildBenchmarkWszArchiveBytes(): ByteArray {
+    val rng = Random(77)
+    fun pseudoBytes(len: Int) = ByteArray(len).also { rng.nextBytes(it) }
+    val manifest = """
+      {
+        "schemaVersion": 1,
+        "id": "bench:amber_rack",
+        "name": "Amber Hi-Fi Bench",
+        "author": "DroidAmp Bench",
+        "inheritLegacyBmpSprites": true,
+        "sprites": {
+          "deckHeader": "sprites/header_deck.png",
+          "eqHeader": "sprites/header_eq.png",
+          "playNormal": "sprites/btn_play.png"
+        }
+      }
+    """.trimIndent().toByteArray(Charsets.UTF_8)
+    val viscolor = (0..23).joinToString("\n") { i -> "${(i * 10) % 256},${(i * 20) % 256},220" }.toByteArray()
+    val pledit = "[Text]\nNormal=#00FF66\nCurrent=#FFFFFF\nNormalBG=#08100C\nSelectedBG=#143326\n".toByteArray()
+    val classicNames = listOf(
+      "MySkin/main.bmp" to 20_480,
+      "MySkin/titlebar.bmp" to 8_192,
+      "MySkin/cbuttons.bmp" to 8_192,
+      "MySkin/nums_ex.bmp" to 4_096,
+      "MySkin/volume.bmp" to 20_480,
+      "MySkin/posbar.bmp" to 6_144,
+      "MySkin/eqmain.bmp" to 32_768,
+      "MySkin/pledit.bmp" to 16_384,
+    )
+    val out = ByteArrayOutputStream(256 * 1024)
+    ZipOutputStream(out).use { zos ->
+      zos.putNextEntry(ZipEntry("MySkin/droidamp.json")); zos.write(manifest); zos.closeEntry()
+      zos.putNextEntry(ZipEntry("MySkin/viscolor.txt")); zos.write(viscolor); zos.closeEntry()
+      zos.putNextEntry(ZipEntry("MySkin/pledit.txt")); zos.write(pledit); zos.closeEntry()
+      for ((name, size) in classicNames) {
+        zos.putNextEntry(ZipEntry(name)); zos.write(pseudoBytes(size)); zos.closeEntry()
+      }
+      for (s in 0 until 12) {
+        zos.putNextEntry(ZipEntry("MySkin/sprites/sprite_$s.png"))
+        zos.write(pseudoBytes(8_192))
+        zos.closeEntry()
+      }
+      val ignored = listOf("MySkin/readme.txt", "MySkin/whatsnew.txt", "__MACOSX/._main.bmp", "MySkin/mb.bmp", "MySkin/docs/guide.html", "MySkin/preview.jpg")
+      for (junk in ignored) {
+        zos.putNextEntry(ZipEntry(junk)); zos.write(pseudoBytes(2_048)); zos.closeEntry()
+      }
+    }
+    return out.toByteArray()
+  }
+
+  private inline fun measureSetupAndBlock(
+    warmupIters: Int,
+    rounds: Int,
+    itersPerRound: Int,
+    setup: () -> Unit,
+    block: () -> Unit,
+  ): Pair<Double, Long> {
+    for (i in 0 until warmupIters) {
+      setup()
+      block()
+    }
+    val roundNsPerOp = DoubleArray(rounds)
+    val roundAllocPerOp = LongArray(rounds)
+    for (r in 0 until rounds) {
+      var totalNs = 0L
+      var totalAlloc = 0L
+      var hasAlloc = true
+      for (i in 0 until itersPerRound) {
+        setup()
+        val a0 = currentThreadAllocatedBytes()
+        val t0 = System.nanoTime()
+        block()
+        val t1 = System.nanoTime()
+        val a1 = currentThreadAllocatedBytes()
+        totalNs += (t1 - t0)
+        if (a0 >= 0L && a1 >= a0) {
+          totalAlloc += (a1 - a0)
+        } else {
+          hasAlloc = false
+        }
+      }
+      roundNsPerOp[r] = totalNs.toDouble() / itersPerRound.toDouble()
+      roundAllocPerOp[r] = if (hasAlloc) totalAlloc / itersPerRound.toLong() else -1L
+    }
+    roundNsPerOp.sort()
+    roundAllocPerOp.sort()
+    return roundNsPerOp[rounds / 2] to roundAllocPerOp[rounds / 2]
   }
 
   private inline fun measureLoop(

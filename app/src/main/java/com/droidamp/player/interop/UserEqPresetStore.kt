@@ -5,11 +5,14 @@ import com.droidamp.player.domain.contract.EqfCodec
 import com.droidamp.player.domain.contract.Q2Codec
 import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.EqPreset
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -20,8 +23,11 @@ interface ByteStoreGateway {
 }
 
 class FileByteStoreGateway(
-  private val directory: File,
+  directoryProvider: () -> File,
 ) : ByteStoreGateway {
+  constructor(directory: File) : this({ directory })
+
+  private val directory: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED, directoryProvider)
   override fun readBytes(fileName: String): ByteArray? {
     val file = File(directory, fileName)
     if (!file.isFile) return null
@@ -68,6 +74,7 @@ class UserEqPresetStore(
   private val gateway: ByteStoreGateway,
   private val eqfCodec: EqfCodec = BinaryEqfCodec(),
   private val q2Codec: Q2Codec = WinampQ2Codec(),
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
   private val stateMutex = Mutex()
   private var loaded = false
@@ -209,34 +216,44 @@ class UserEqPresetStore(
 
   fun exportUserAutoEqQ2Bytes(): ByteArray = q2Codec.encodeAutoPresetsQ2(_userAutoEqRules.value)
 
-  private fun ensureLoadedLocked() {
+  private suspend fun ensureLoadedLocked() {
     if (loaded) return
     loaded = true
-    _userPresets.value =
-      gateway.readBytes(PRESETS_Q1_FILE)
-        ?.let { bytes -> runCatching { eqfCodec.parsePresetLibraryQ1(bytes) }.getOrNull() }
-        .orEmpty()
-    _userAutoEqRules.value =
-      gateway.readBytes(AUTO_EQ_Q2_FILE)
-        ?.let { bytes -> runCatching { q2Codec.parseAutoPresetsQ2(bytes) }.getOrNull() }
-        .orEmpty()
+    val (presets, rules) =
+      withContext(ioDispatcher) {
+        val loadedPresets =
+          gateway.readBytes(PRESETS_Q1_FILE)
+            ?.let { bytes -> runCatching { eqfCodec.parsePresetLibraryQ1(bytes) }.getOrNull() }
+            .orEmpty()
+        val loadedRules =
+          gateway.readBytes(AUTO_EQ_Q2_FILE)
+            ?.let { bytes -> runCatching { q2Codec.parseAutoPresetsQ2(bytes) }.getOrNull() }
+            .orEmpty()
+        loadedPresets to loadedRules
+      }
+    _userPresets.value = presets
+    _userAutoEqRules.value = rules
   }
 
-  private fun persistUserPresetsLocked(presets: List<EqPreset>) {
+  private suspend fun persistUserPresetsLocked(presets: List<EqPreset>) {
     _userPresets.value = presets
-    if (presets.isEmpty()) {
-      gateway.delete(PRESETS_Q1_FILE)
-    } else {
-      gateway.writeBytes(PRESETS_Q1_FILE, eqfCodec.encodePresetLibraryQ1(presets))
+    withContext(ioDispatcher) {
+      if (presets.isEmpty()) {
+        gateway.delete(PRESETS_Q1_FILE)
+      } else {
+        gateway.writeBytes(PRESETS_Q1_FILE, eqfCodec.encodePresetLibraryQ1(presets))
+      }
     }
   }
 
-  private fun persistUserRulesLocked(rules: List<AutoEqRule>) {
+  private suspend fun persistUserRulesLocked(rules: List<AutoEqRule>) {
     _userAutoEqRules.value = rules
-    if (rules.isEmpty()) {
-      gateway.delete(AUTO_EQ_Q2_FILE)
-    } else {
-      gateway.writeBytes(AUTO_EQ_Q2_FILE, q2Codec.encodeAutoPresetsQ2(rules))
+    withContext(ioDispatcher) {
+      if (rules.isEmpty()) {
+        gateway.delete(AUTO_EQ_Q2_FILE)
+      } else {
+        gateway.writeBytes(AUTO_EQ_Q2_FILE, q2Codec.encodeAutoPresetsQ2(rules))
+      }
     }
   }
 

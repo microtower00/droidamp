@@ -85,6 +85,10 @@ class AndroidMediaCodecDecoderChecker : AudioDecoderCapabilityChecker {
     }.getOrElse { emptySet() }
   }
 
-  override fun isExtensionSupported(extLower: String): Boolean =
-    AudioCodecCapabilityRegistry.isExtensionSupportedByMimeSet(extLower, supportedAudioMimesLower)
+  override fun isExtensionSupported(extLower: String): Boolean {
+    val clean = extLower.trim().lowercase(Locale.ROOT)
+    if (clean in AudioCodecCapabilityRegistry.CORE_MEDIA3_EXTENSIONS) return true
+    if (clean !in AudioCodecCapabilityRegistry.EXOTIC_MIME_CANDIDATES) return false
+    return AudioCodecCapabilityRegistry.isExtensionSupportedByMimeSet(clean, supportedAudioMimesLower)
+  }
 }

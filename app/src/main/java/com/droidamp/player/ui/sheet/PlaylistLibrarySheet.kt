@@ -64,6 +64,7 @@ import com.droidamp.player.ui.components.ChassisTitleBar
 import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.HardwarePanel
 import com.droidamp.player.ui.components.LocalMotionLab
+import com.droidamp.player.ui.components.ObserveRecomposition
 import com.droidamp.player.ui.components.SettingsGearButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -153,6 +154,7 @@ fun UnifiedQueueLibraryPanel(
   onOpenSettings: () -> Unit = {},
   settingsContent: @Composable () -> Unit = {},
 ) {
+  ObserveRecomposition("sheet_panel")
   val skin = LocalDroidAmpSkin.current
   val motionLab = LocalMotionLab.current
   val scope = rememberCoroutineScope()

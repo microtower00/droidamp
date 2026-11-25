@@ -75,7 +75,7 @@ class DroidAmpAppContainer private constructor(
   val appPreferencesRepository: AppPreferencesRepository =
     DataStoreAppPreferencesRepository(appPreferencesStore, appScope)
   val libraryMetadataCache: LibraryMetadataCache =
-    LibraryMetadataCache(FileLibraryCacheStorage(File(appContext.filesDir, "library_cache")))
+    LibraryMetadataCache(FileLibraryCacheStorage { File(appContext.filesDir, "library_cache") })
   val metadataExtractor: AudioMetadataExtractor =
     AudioMetadataExtractor(AndroidAudioMetadataProbe(appContext))
   val playlistCodec: PlaylistFileCodec = WinampPlaylistCodec()
@@ -115,17 +115,17 @@ class DroidAmpAppContainer private constructor(
   val iniCodec: WinampIniCodec = WinampIniParser()
   val userEqPresetStore: UserEqPresetStore =
     UserEqPresetStore(
-      gateway = FileByteStoreGateway(File(appContext.filesDir, "eq")),
+      gateway = FileByteStoreGateway { File(appContext.filesDir, "eq") },
       eqfCodec = eqfCodec,
       q2Codec = q2Codec,
     )
   val parametricEqStore: ParametricEqStore =
     ParametricEqStore(
-      gateway = FileByteStoreGateway(File(appContext.filesDir, "audiophile")),
+      gateway = FileByteStoreGateway { File(appContext.filesDir, "audiophile") },
     )
   val loudnessMetadataCache: LoudnessMetadataCache =
     LoudnessMetadataCache(
-      storage = FileLibraryCacheStorage(File(appContext.filesDir, "library_cache")),
+      storage = FileLibraryCacheStorage { File(appContext.filesDir, "library_cache") },
     )
   val loudnessScanner: PcmTrackLoudnessScanner = AndroidMediaCodecLoudnessScanner(appContext)
   val loudnessScanCoordinator: LoudnessScanCoordinator =

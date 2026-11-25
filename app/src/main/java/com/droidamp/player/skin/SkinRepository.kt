@@ -52,7 +52,9 @@ class AndroidSkinStorageGateway(
   context: Context,
 ) : SkinStorageGateway {
   private val appContext = context.applicationContext
-  private val skinsDir = File(appContext.filesDir, "skins")
+  private val skinsDir: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    File(appContext.filesDir, "skins")
+  }
 
   override fun listBundledShowcaseSkins(): List<String> =
     runCatching {

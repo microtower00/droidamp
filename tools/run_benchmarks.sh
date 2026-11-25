@@ -65,7 +65,7 @@ for m in latest.get("metrics", []):
     budget = m["budget"]
     alloc = m.get("allocBytes", -1)
     alloc_str = f"{alloc}B" if alloc >= 0 else "n/a"
-    is_counter = mid.startswith("power.") or mid.endswith("_writes")
+    is_counter = mid.startswith("power.") or mid.startswith("startup.") or mid.endswith("_writes")
 
     base_m = baseline_map.get(mid)
     if base_m is not None:

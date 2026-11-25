@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
 import com.droidamp.player.ui.deck.SignalPathInspectorPopup
+import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.skin.ClassicDroidAmpSkin
@@ -81,6 +83,7 @@ import com.droidamp.player.skin.TransportIconType
 import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.MotionLabRuntime
+import com.droidamp.player.ui.components.ObserveRecomposition
 import com.droidamp.player.ui.components.rememberReducedMotionEnabled
 import com.droidamp.player.ui.deck.DeckGestureVisualState
 import com.droidamp.player.ui.deck.MainDeckPanel
@@ -92,10 +95,14 @@ import com.droidamp.player.ui.sheet.UnifiedQueueLibraryPanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private val FILE_NAME_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
 
 @Composable
 fun DroidAmpRackScreen(
@@ -114,12 +121,18 @@ fun DroidAmpRackScreen(
   modifier: Modifier = Modifier,
   onRequestSafFolderPicker: (() -> Unit)? = null,
 ) {
+  ObserveRecomposition("rack_screen")
   val context = LocalContext.current
   val density = LocalDensity.current
   val hasActivityResultOwner = LocalActivityResultRegistryOwner.current != null
   val scope = rememberCoroutineScope()
   val playbackStateState = viewModel.playbackState.collectAsStateWithLifecycle()
-  val playbackState = playbackStateState.value
+  val structuralPlaybackState by
+    remember(viewModel) {
+      viewModel.playbackState
+        .map { it.copy(positionMs = 0L) }
+        .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.playbackState.value.copy(positionMs = 0L))
   val visualizerFrameState = viewModel.visualizerFrame.collectAsStateWithLifecycle()
   val linkedRoots by viewModel.linkedRoots.collectAsStateWithLifecycle()
   val managedSafFolders by viewModel.managedSafFolders.collectAsStateWithLifecycle()
@@ -155,22 +168,13 @@ fun DroidAmpRackScreen(
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
-  LaunchedEffect(isAppForeground, uiState.isSheetExpanded) {
+  LaunchedEffect(isAppForeground, uiState.isSheetExpanded, uiState.isSettingsOpen) {
     viewModel.setUiVisibility(
       isAppForeground = isAppForeground,
-      isDeckVisible = !uiState.isSheetExpanded,
+      isDeckVisible = !uiState.isSheetExpanded && !uiState.isSettingsOpen,
     )
   }
-  val sheetPlaybackState =
-    remember(
-      playbackState.status,
-      playbackState.queue,
-      playbackState.currentIndex,
-      playbackState.shuffle,
-      playbackState.repeatMode,
-    ) {
-      playbackState.copy(positionMs = 0L)
-    }
+  val sheetPlaybackState = structuralPlaybackState
 
   var showSignalPathInspector by remember { mutableStateOf(false) }
 
@@ -376,10 +380,10 @@ fun DroidAmpRackScreen(
       skinSettings = skinSettings,
       userPresetCount = userEqPresets.size,
       autoEqRuleCount = userAutoEqRules.size,
-      activeEqPresetName = playbackState.equalizer.activePresetName,
+      activeEqPresetName = structuralPlaybackState.equalizer.activePresetName,
       userEqPresets = userEqPresets,
       autoEqRules = userAutoEqRules,
-      currentTrack = playbackState.currentTrack,
+      currentTrack = structuralPlaybackState.currentTrack,
       pendingMigrationDialog = uiState.pendingMigrationDialog,
       onNavigate = viewModel::navigateSettings,
       onBack = viewModel::navigateBackInSettings,
@@ -419,9 +423,9 @@ fun DroidAmpRackScreen(
       },
       onExportEqfClick = {
         val baseName =
-          playbackState.equalizer.activePresetName
+          structuralPlaybackState.equalizer.activePresetName
             .ifBlank { "droidamp_eq" }
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .replace(FILE_NAME_SANITIZE_REGEX, "_")
         val suggested = "$baseName.eqf"
         pendingBinaryExport = suggested to viewModel.encodeCurrentEqAsEqfBytes()
         exportBinaryDocLauncher?.launch(suggested)
@@ -517,10 +521,12 @@ fun DroidAmpRackScreen(
   val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val reducedMotion = rememberReducedMotionEnabled()
   val motionLabRuntime =
-    MotionLabRuntime(
-      reducedMotion = reducedMotion,
-      hapticFeedbackEnabled = appPreferences.hapticFeedbackEnabled,
-    )
+    remember(reducedMotion, appPreferences.hapticFeedbackEnabled) {
+      MotionLabRuntime(
+        reducedMotion = reducedMotion,
+        hapticFeedbackEnabled = appPreferences.hapticFeedbackEnabled,
+      )
+    }
 
   @OptIn(ExperimentalFoundationApi::class)
   CompositionLocalProvider(
@@ -693,7 +699,7 @@ fun DroidAmpRackScreen(
       var deckGestureMarquee by remember { mutableStateOf<String?>(null) }
       var buttonEchoJob by remember { mutableStateOf<Job?>(null) }
       var marqueeClearJob by remember { mutableStateOf<Job?>(null) }
-      val latestPlaybackStatus by rememberUpdatedState(playbackState.status)
+      val latestPlaybackStatus by rememberUpdatedState(structuralPlaybackState.status)
       val maxDeckNudgePx = with(density) { 10.dp.toPx() }
 
       val triggerButtonEcho: (TransportIconType, Long) -> Unit = { icon, durationMs ->
@@ -818,27 +824,12 @@ fun DroidAmpRackScreen(
             ),
       ) {
         Box(modifier = Modifier.fillMaxWidth().statusBarsPadding())
-        MainDeckPanel(
-          playbackState = playbackState,
-          visualizerFrameProvider = { visualizerFrameState.value },
+        DeckPlaybackSlot(
+          playbackStateState = playbackStateState,
+          visualizerFrameState = visualizerFrameState,
           isEqVisible = uiState.isEqVisible,
           isSheetExpanded = uiState.isSheetExpanded,
-          onToggleTimeMode = viewModel::toggleTimeDisplayMode,
-          onCycleVisualizerMode = viewModel::cycleVisualizerMode,
-          onVolumeChange = viewModel::setVolume,
-          onBalanceChange = viewModel::setBalance,
-          onSeekTo = viewModel::seekTo,
-          onPrev = viewModel::previous,
-          onPlay = viewModel::play,
-          onPause = viewModel::pause,
-          onStop = viewModel::stop,
-          onNext = viewModel::next,
-          onEject = viewModel::onEjectPressed,
-          onToggleShuffle = viewModel::toggleShuffle,
-          onCycleRepeat = viewModel::cycleRepeatMode,
-          onToggleEqVisible = viewModel::toggleEqVisible,
-          onTogglePlaylistSheet = viewModel::onQueueButtonPressed,
-          onClearClipIndicator = viewModel::clearClipIndicator,
+          viewModel = viewModel,
           onSignalPathClick = { showSignalPathInspector = true },
           gestureVisualState =
             DeckGestureVisualState(
@@ -879,7 +870,7 @@ fun DroidAmpRackScreen(
               userEqPresets.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
             }
           EqualizerPanel(
-            eqState = playbackState.equalizer,
+            eqState = structuralPlaybackState.equalizer,
             onToggleEnabled = viewModel::toggleEqEnabled,
             onToggleAuto = viewModel::toggleEqAuto,
             onPreampChange = viewModel::setPreampDb,
@@ -1015,28 +1006,30 @@ fun DroidAmpRackScreen(
       // Adaptive light/dark translucent scrim over the Android status bar so EQ/Deck gliding
       // behind the top bar preserves crystal-clear contrast for system icons (ADR-024).
       val scrimBase = if (isDarkSystemTheme) Color.Black else Color.White
+      val scrimBrush =
+        remember(scrimBase) {
+          Brush.verticalGradient(
+            colorStops =
+              arrayOf(
+                0.0f to scrimBase.copy(alpha = 0.84f),
+                0.62f to scrimBase.copy(alpha = 0.52f),
+                1.0f to Color.Transparent,
+              ),
+          )
+        }
       Box(
         modifier =
           Modifier
             .fillMaxWidth()
             .height(statusBarTopDp + 16.dp)
             .align(Alignment.TopCenter)
-            .background(
-              Brush.verticalGradient(
-                colorStops =
-                  arrayOf(
-                    0.0f to scrimBase.copy(alpha = 0.84f),
-                    0.62f to scrimBase.copy(alpha = 0.52f),
-                    1.0f to Color.Transparent,
-                  ),
-              ),
-            ),
+            .background(scrimBrush),
       )
 
       if (uiState.showSavePlaylistDialog) {
         SavePlaylistDialog(
-          totalTrackCount = playbackState.queue.size,
-          totalDurationMs = playbackState.totalQueueDurationMs,
+          totalTrackCount = structuralPlaybackState.queue.size,
+          totalDurationMs = structuralPlaybackState.totalQueueDurationMs,
           selectedTrackCount = uiState.selectedPlaylistIndices.size,
           existingPlaylistNames = uiState.playlists.map { it.name }.toSet(),
           onDismiss = viewModel::dismissSavePlaylistDialog,
@@ -1094,6 +1087,42 @@ fun DroidAmpRackScreen(
       }
     }
   }
+}
+
+@Composable
+private fun DeckPlaybackSlot(
+  playbackStateState: State<PlaybackState>,
+  visualizerFrameState: State<com.droidamp.player.domain.model.VisualizerFrame>,
+  isEqVisible: Boolean,
+  isSheetExpanded: Boolean,
+  viewModel: DroidAmpViewModel,
+  onSignalPathClick: () -> Unit,
+  gestureVisualState: DeckGestureVisualState,
+) {
+  MainDeckPanel(
+    playbackState = playbackStateState.value,
+    visualizerFrameProvider = { visualizerFrameState.value },
+    isEqVisible = isEqVisible,
+    isSheetExpanded = isSheetExpanded,
+    onToggleTimeMode = viewModel::toggleTimeDisplayMode,
+    onCycleVisualizerMode = viewModel::cycleVisualizerMode,
+    onVolumeChange = viewModel::setVolume,
+    onBalanceChange = viewModel::setBalance,
+    onSeekTo = viewModel::seekTo,
+    onPrev = viewModel::previous,
+    onPlay = viewModel::play,
+    onPause = viewModel::pause,
+    onStop = viewModel::stop,
+    onNext = viewModel::next,
+    onEject = viewModel::onEjectPressed,
+    onToggleShuffle = viewModel::toggleShuffle,
+    onCycleRepeat = viewModel::cycleRepeatMode,
+    onToggleEqVisible = viewModel::toggleEqVisible,
+    onTogglePlaylistSheet = viewModel::onQueueButtonPressed,
+    onClearClipIndicator = viewModel::clearClipIndicator,
+    onSignalPathClick = onSignalPathClick,
+    gestureVisualState = gestureVisualState,
+  )
 }
 
 @Preview(showBackground = true, widthDp = 390, heightDp = 844)

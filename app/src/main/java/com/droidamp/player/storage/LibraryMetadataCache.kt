@@ -14,8 +14,11 @@ interface LibraryCacheStorage {
 }
 
 class FileLibraryCacheStorage(
-  private val cacheDir: File,
+  cacheDirProvider: () -> File,
 ) : LibraryCacheStorage {
+  constructor(cacheDir: File) : this({ cacheDir })
+
+  private val cacheDir: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED, cacheDirProvider)
   override fun readText(key: String): String? {
     val file = File(cacheDir, key)
     if (!file.isFile) return null

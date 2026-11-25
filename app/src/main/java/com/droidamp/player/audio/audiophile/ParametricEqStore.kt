@@ -3,11 +3,14 @@ package com.droidamp.player.audio.audiophile
 import com.droidamp.player.audio.dsp.BiquadFilter
 import com.droidamp.player.audio.dsp.BiquadFilterType
 import com.droidamp.player.interop.ByteStoreGateway
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -16,6 +19,7 @@ import java.util.Locale
  */
 class ParametricEqStore(
   private val gateway: ByteStoreGateway,
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
   private val mutex = Mutex()
   private var loaded = false
@@ -109,21 +113,33 @@ class ParametricEqStore(
       _profiles.value = emptyList()
       _activeState.value = ParametricEqState()
       _deviceBindings.value = emptyList()
-      gateway.delete(FILE_PROFILES)
-      gateway.delete(FILE_STATE)
-      gateway.delete(FILE_BINDINGS)
+      withContext(ioDispatcher) {
+        gateway.delete(FILE_PROFILES)
+        gateway.delete(FILE_STATE)
+        gateway.delete(FILE_BINDINGS)
+      }
     }
   }
 
-  private fun ensureLoadedLocked() {
+  private suspend fun ensureLoadedLocked() {
     if (loaded) return
     loaded = true
-    _profiles.value = gateway.readBytes(FILE_PROFILES)?.toString(Charsets.UTF_8)?.let(::parseProfiles).orEmpty()
-    _activeState.value = gateway.readBytes(FILE_STATE)?.toString(Charsets.UTF_8)?.let(::parseState) ?: ParametricEqState()
-    _deviceBindings.value = gateway.readBytes(FILE_BINDINGS)?.toString(Charsets.UTF_8)?.let(::parseBindings).orEmpty()
+    val (profiles, state, bindings) =
+      withContext(ioDispatcher) {
+        val loadedProfiles =
+          gateway.readBytes(FILE_PROFILES)?.toString(Charsets.UTF_8)?.let(::parseProfiles).orEmpty()
+        val loadedState =
+          gateway.readBytes(FILE_STATE)?.toString(Charsets.UTF_8)?.let(::parseState) ?: ParametricEqState()
+        val loadedBindings =
+          gateway.readBytes(FILE_BINDINGS)?.toString(Charsets.UTF_8)?.let(::parseBindings).orEmpty()
+        Triple(loadedProfiles, loadedState, loadedBindings)
+      }
+    _profiles.value = profiles
+    _activeState.value = state
+    _deviceBindings.value = bindings
   }
 
-  private fun writeProfilesLocked(list: List<PeqProfile>) {
+  private suspend fun writeProfilesLocked(list: List<PeqProfile>) {
     val content =
       buildString {
         appendLine("PEQ_PROFILES\t1")
@@ -139,10 +155,12 @@ class ParametricEqStore(
           }
         }
       }
-    gateway.writeBytes(FILE_PROFILES, content.toByteArray(Charsets.UTF_8))
+    withContext(ioDispatcher) {
+      gateway.writeBytes(FILE_PROFILES, content.toByteArray(Charsets.UTF_8))
+    }
   }
 
-  private fun writeStateLocked(state: ParametricEqState) {
+  private suspend fun writeStateLocked(state: ParametricEqState) {
     val s = state.sanitized()
     val content =
       buildString {
@@ -155,10 +173,12 @@ class ParametricEqStore(
           appendBandLine(this, b)
         }
       }
-    gateway.writeBytes(FILE_STATE, content.toByteArray(Charsets.UTF_8))
+    withContext(ioDispatcher) {
+      gateway.writeBytes(FILE_STATE, content.toByteArray(Charsets.UTF_8))
+    }
   }
 
-  private fun writeBindingsLocked(list: List<DeviceAudioBinding>) {
+  private suspend fun writeBindingsLocked(list: List<DeviceAudioBinding>) {
     val content =
       buildString {
         appendLine("DEVICE_BINDINGS\t1")
@@ -170,7 +190,9 @@ class ParametricEqStore(
             .appendLine(escape(b.bs2bPresetName.orEmpty()))
         }
       }
-    gateway.writeBytes(FILE_BINDINGS, content.toByteArray(Charsets.UTF_8))
+    withContext(ioDispatcher) {
+      gateway.writeBytes(FILE_BINDINGS, content.toByteArray(Charsets.UTF_8))
+    }
   }
 
   private fun appendBandLine(

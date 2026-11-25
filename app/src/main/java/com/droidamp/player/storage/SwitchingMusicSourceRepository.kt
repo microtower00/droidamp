@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Delegating [MusicSourceRepository] that dynamically routes operations to either
@@ -39,6 +41,7 @@ class SwitchingMusicSourceRepository(
   private val loadMutex = Mutex()
   private var loaded = false
   private var reconcileJob: Job? = null
+  private val cachedSnapshotsByBackend = ConcurrentHashMap<StorageBackend, CachedLibrarySnapshot>()
 
   private val _storageBackend = MutableStateFlow(StorageBackend.SAF)
   override val storageBackend: StateFlow<StorageBackend> = _storageBackend.asStateFlow()
@@ -123,7 +126,10 @@ class SwitchingMusicSourceRepository(
       safRepository.unlinkAllRoots()
       if (_storageBackend.value == StorageBackend.SAF) {
         _linkedRoots.value = safRepository.linkedRoots.value
-        metadataCache?.clear(StorageBackend.SAF)
+        cachedSnapshotsByBackend.remove(StorageBackend.SAF)
+        withContext(ioDispatcher) {
+          metadataCache?.clear(StorageBackend.SAF)
+        }
         _scanState.value =
           LibraryScanState(
             cachedTrackCount = 0,
@@ -155,7 +161,10 @@ class SwitchingMusicSourceRepository(
 
   override suspend fun pruneMissingTrack(uriString: String) {
     val backend = _storageBackend.value
-    val updated = metadataCache?.pruneTrackUri(backend, uriString)
+    val updated = withContext(ioDispatcher) { metadataCache?.pruneTrackUri(backend, uriString) }
+    if (updated != null) {
+      cachedSnapshotsByBackend[backend] = updated
+    }
     val count = updated?.tracks?.size ?: (_scanState.value.cachedTrackCount - 1).coerceAtLeast(0)
     _scanState.value =
       _scanState.value.copy(
@@ -202,8 +211,12 @@ class SwitchingMusicSourceRepository(
     scheduleBackgroundReconcile(backend)
   }
 
-  private fun emitCachedSnapshotImmediately(backend: StorageBackend) {
-    val cached = metadataCache?.load(backend)
+  private suspend fun emitCachedSnapshotImmediately(backend: StorageBackend) {
+    val cached =
+      cachedSnapshotsByBackend[backend]
+        ?: withContext(ioDispatcher) { metadataCache?.load(backend) }?.also {
+          cachedSnapshotsByBackend[backend] = it
+        }
     val hasPerm =
       backend != StorageBackend.MEDIA_STORE || mediaStoreRepository.hasMediaStoreAudioPermission()
     if (cached != null) {
@@ -268,7 +281,9 @@ class SwitchingMusicSourceRepository(
       backend != StorageBackend.MEDIA_STORE || mediaStoreRepository.hasMediaStoreAudioPermission()
     _scanState.value = _scanState.value.copy(isRefreshing = true, hasAudioPermission = hasPerm)
 
-    val previous = metadataCache?.load(backend)
+    val previous =
+      cachedSnapshotsByBackend[backend]
+        ?: withContext(ioDispatcher) { metadataCache?.load(backend) }
     val byUri = previous?.tracks?.associateBy { it.uriString }.orEmpty()
 
     refreshActiveBackend(backend)
@@ -283,14 +298,17 @@ class SwitchingMusicSourceRepository(
         StorageBackend.MEDIA_STORE -> mediaStoreRepository.linkedRoots.value
       }
 
-    metadataCache?.save(
+    val freshSnapshot =
       CachedLibrarySnapshot(
         backend = backend,
         roots = rootsSnapshot,
         tracks = freshTracks,
         updatedAtEpochMs = System.currentTimeMillis(),
-      ),
-    )
+      )
+    cachedSnapshotsByBackend[backend] = freshSnapshot
+    withContext(ioDispatcher) {
+      metadataCache?.save(freshSnapshot)
+    }
 
     _scanState.value =
       LibraryScanState(
