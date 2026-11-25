@@ -82,6 +82,7 @@ interface AudioEngineController {
   fun toggleTimeDisplayMode()
   fun cycleVisualizerMode()
   fun clearClipIndicator() {}
+  fun setUiVisibility(isAppForeground: Boolean, isDeckVisible: Boolean) {}
 
   fun setDspSettings(settings: DspSettings) {}
   fun setParametricEqState(state: ParametricEqState) {}

@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -87,7 +88,7 @@ fun Modifier.raisedBevel(
   thickness: Dp = skin.shapeStyle.bevelThickness,
   pressed: Boolean = false,
 ): Modifier =
-  drawBehind {
+  drawWithCache {
     val px = thickness.toPx()
     val topLeftOuter = if (pressed) skin.bevel.shadowOuter else skin.bevel.highlightOuter
     val topLeftInner = if (pressed) skin.bevel.shadowInner else skin.bevel.highlightInner
@@ -96,70 +97,78 @@ fun Modifier.raisedBevel(
     val radiusPx = skin.shapeStyle.cornerRadius.toPx().coerceAtLeast(0f)
 
     if (radiusPx > 0f) {
-      drawDirectionalRoundedBevel(
-        inset = 0f,
-        strokeWidth = px,
-        cornerRadiusPx = radiusPx,
-        topLeftColor = topLeftOuter,
-        bottomRightColor = bottomRightOuter,
-      )
-      if (skin.shapeStyle.doubleStepBevel && size.width > px * 4f && size.height > px * 4f) {
-        val half = px * 0.6f
+      val cachedHalves = buildDirectionalBevelPaths(size.width, size.height)
+      val outerStroke = Stroke(width = px)
+      val innerStroke = Stroke(width = px * 0.6f)
+      val showInner = skin.shapeStyle.doubleStepBevel && size.width > px * 4f && size.height > px * 4f
+      onDrawBehind {
         drawDirectionalRoundedBevel(
-          inset = px,
-          strokeWidth = half,
-          cornerRadiusPx = (radiusPx - px).coerceAtLeast(0f),
-          topLeftColor = topLeftInner,
-          bottomRightColor = bottomRightInner,
+          cached = cachedHalves,
+          inset = 0f,
+          strokeWidth = px,
+          stroke = outerStroke,
+          cornerRadiusPx = radiusPx,
+          topLeftColor = topLeftOuter,
+          bottomRightColor = bottomRightOuter,
         )
+        if (showInner) {
+          drawDirectionalRoundedBevel(
+            cached = cachedHalves,
+            inset = px,
+            strokeWidth = px * 0.6f,
+            stroke = innerStroke,
+            cornerRadiusPx = (radiusPx - px).coerceAtLeast(0f),
+            topLeftColor = topLeftInner,
+            bottomRightColor = bottomRightInner,
+          )
+        }
       }
-      return@drawBehind
-    }
+    } else {
+      onDrawBehind {
+        drawLine(topLeftOuter, Offset(0f, px * 0.5f), Offset(size.width, px * 0.5f), strokeWidth = px)
+        drawLine(topLeftOuter, Offset(px * 0.5f, 0f), Offset(px * 0.5f, size.height), strokeWidth = px)
+        drawLine(
+          bottomRightOuter,
+          Offset(0f, size.height - px * 0.5f),
+          Offset(size.width, size.height - px * 0.5f),
+          strokeWidth = px,
+        )
+        drawLine(
+          bottomRightOuter,
+          Offset(size.width - px * 0.5f, 0f),
+          Offset(size.width - px * 0.5f, size.height),
+          strokeWidth = px,
+        )
 
-    // Outer 1px crisp pixel bevel
-    drawLine(topLeftOuter, Offset(0f, px * 0.5f), Offset(size.width, px * 0.5f), strokeWidth = px)
-    drawLine(topLeftOuter, Offset(px * 0.5f, 0f), Offset(px * 0.5f, size.height), strokeWidth = px)
-    drawLine(
-      bottomRightOuter,
-      Offset(0f, size.height - px * 0.5f),
-      Offset(size.width, size.height - px * 0.5f),
-      strokeWidth = px,
-    )
-    drawLine(
-      bottomRightOuter,
-      Offset(size.width - px * 0.5f, 0f),
-      Offset(size.width - px * 0.5f, size.height),
-      strokeWidth = px,
-    )
-
-    // Subtle inner bevel step for deeper hardware look (honours skin.shapeStyle.doubleStepBevel)
-    val inset = px
-    if (skin.shapeStyle.doubleStepBevel && size.width > inset * 4f && size.height > inset * 4f) {
-      val half = px * 0.6f
-      drawLine(
-        topLeftInner,
-        Offset(inset, inset + half * 0.5f),
-        Offset(size.width - inset, inset + half * 0.5f),
-        strokeWidth = half,
-      )
-      drawLine(
-        topLeftInner,
-        Offset(inset + half * 0.5f, inset),
-        Offset(inset + half * 0.5f, size.height - inset),
-        strokeWidth = half,
-      )
-      drawLine(
-        bottomRightInner,
-        Offset(inset, size.height - inset - half * 0.5f),
-        Offset(size.width - inset, size.height - inset - half * 0.5f),
-        strokeWidth = half,
-      )
-      drawLine(
-        bottomRightInner,
-        Offset(size.width - inset - half * 0.5f, inset),
-        Offset(size.width - inset - half * 0.5f, size.height - inset),
-        strokeWidth = half,
-      )
+        val inset = px
+        if (skin.shapeStyle.doubleStepBevel && size.width > inset * 4f && size.height > inset * 4f) {
+          val half = px * 0.6f
+          drawLine(
+            topLeftInner,
+            Offset(inset, inset + half * 0.5f),
+            Offset(size.width - inset, inset + half * 0.5f),
+            strokeWidth = half,
+          )
+          drawLine(
+            topLeftInner,
+            Offset(inset + half * 0.5f, inset),
+            Offset(inset + half * 0.5f, size.height - inset),
+            strokeWidth = half,
+          )
+          drawLine(
+            bottomRightInner,
+            Offset(inset, size.height - inset - half * 0.5f),
+            Offset(size.width - inset, size.height - inset - half * 0.5f),
+            strokeWidth = half,
+          )
+          drawLine(
+            bottomRightInner,
+            Offset(size.width - inset - half * 0.5f, inset),
+            Offset(size.width - inset - half * 0.5f, size.height - inset),
+            strokeWidth = half,
+          )
+        }
+      }
     }
   }
 
@@ -167,65 +176,63 @@ fun Modifier.recessedBevel(
   skin: DroidAmpSkin,
   thickness: Dp = skin.shapeStyle.bevelThickness,
 ): Modifier =
-  drawBehind {
+  drawWithCache {
     val px = thickness.toPx()
     val radiusPx = skin.shapeStyle.cornerRadius.toPx().coerceAtLeast(0f)
     if (radiusPx > 0f) {
-      drawDirectionalRoundedBevel(
-        inset = 0f,
-        strokeWidth = px,
-        cornerRadiusPx = radiusPx,
-        topLeftColor = skin.bevel.wellBorderDark,
-        bottomRightColor = skin.bevel.wellBorderLight,
-      )
-      return@drawBehind
+      val cachedHalves = buildDirectionalBevelPaths(size.width, size.height)
+      val stroke = Stroke(width = px)
+      onDrawBehind {
+        drawDirectionalRoundedBevel(
+          cached = cachedHalves,
+          inset = 0f,
+          strokeWidth = px,
+          stroke = stroke,
+          cornerRadiusPx = radiusPx,
+          topLeftColor = skin.bevel.wellBorderDark,
+          bottomRightColor = skin.bevel.wellBorderLight,
+        )
+      }
+    } else {
+      onDrawBehind {
+        drawLine(
+          skin.bevel.wellBorderDark,
+          Offset(0f, px * 0.5f),
+          Offset(size.width, px * 0.5f),
+          strokeWidth = px,
+        )
+        drawLine(
+          skin.bevel.wellBorderDark,
+          Offset(px * 0.5f, 0f),
+          Offset(px * 0.5f, size.height),
+          strokeWidth = px,
+        )
+        drawLine(
+          skin.bevel.wellBorderLight,
+          Offset(0f, size.height - px * 0.5f),
+          Offset(size.width, size.height - px * 0.5f),
+          strokeWidth = px,
+        )
+        drawLine(
+          skin.bevel.wellBorderLight,
+          Offset(size.width - px * 0.5f, 0f),
+          Offset(size.width - px * 0.5f, size.height),
+          strokeWidth = px,
+        )
+      }
     }
-
-    drawLine(
-      skin.bevel.wellBorderDark,
-      Offset(0f, px * 0.5f),
-      Offset(size.width, px * 0.5f),
-      strokeWidth = px,
-    )
-    drawLine(
-      skin.bevel.wellBorderDark,
-      Offset(px * 0.5f, 0f),
-      Offset(px * 0.5f, size.height),
-      strokeWidth = px,
-    )
-    drawLine(
-      skin.bevel.wellBorderLight,
-      Offset(0f, size.height - px * 0.5f),
-      Offset(size.width, size.height - px * 0.5f),
-      strokeWidth = px,
-    )
-    drawLine(
-      skin.bevel.wellBorderLight,
-      Offset(size.width - px * 0.5f, 0f),
-      Offset(size.width - px * 0.5f, size.height),
-      strokeWidth = px,
-    )
   }
 
-private fun DrawScope.drawDirectionalRoundedBevel(
-  inset: Float,
-  strokeWidth: Float,
-  cornerRadiusPx: Float,
-  topLeftColor: Color,
-  bottomRightColor: Color,
-) {
-  val w = size.width
-  val h = size.height
-  val boxW = (w - inset * 2f - strokeWidth).coerceAtLeast(1f)
-  val boxH = (h - inset * 2f - strokeWidth).coerceAtLeast(1f)
-  val topLeftOffset = Offset(inset + strokeWidth * 0.5f, inset + strokeWidth * 0.5f)
-  val boxSize = Size(boxW, boxH)
-  val clampedRadius =
-    (cornerRadiusPx - strokeWidth * 0.5f)
-      .coerceIn(0f, minOf(boxW, boxH) * 0.5f)
-  val cr = CornerRadius(clampedRadius, clampedRadius)
-  val miter = minOf(w, h) * 0.5f
+private class DirectionalBevelPaths(
+  val topLeftHalf: Path,
+  val bottomRightHalf: Path,
+)
 
+private fun buildDirectionalBevelPaths(
+  w: Float,
+  h: Float,
+): DirectionalBevelPaths {
+  val miter = minOf(w, h) * 0.5f
   val topLeftHalf =
     Path().apply {
       moveTo(0f, 0f)
@@ -244,23 +251,45 @@ private fun DrawScope.drawDirectionalRoundedBevel(
       lineTo(w - miter, miter)
       close()
     }
+  return DirectionalBevelPaths(topLeftHalf = topLeftHalf, bottomRightHalf = bottomRightHalf)
+}
 
-  clipPath(topLeftHalf) {
+private fun DrawScope.drawDirectionalRoundedBevel(
+  cached: DirectionalBevelPaths,
+  inset: Float,
+  strokeWidth: Float,
+  stroke: Stroke,
+  cornerRadiusPx: Float,
+  topLeftColor: Color,
+  bottomRightColor: Color,
+) {
+  val w = size.width
+  val h = size.height
+  val boxW = (w - inset * 2f - strokeWidth).coerceAtLeast(1f)
+  val boxH = (h - inset * 2f - strokeWidth).coerceAtLeast(1f)
+  val topLeftOffset = Offset(inset + strokeWidth * 0.5f, inset + strokeWidth * 0.5f)
+  val boxSize = Size(boxW, boxH)
+  val clampedRadius =
+    (cornerRadiusPx - strokeWidth * 0.5f)
+      .coerceIn(0f, minOf(boxW, boxH) * 0.5f)
+  val cr = CornerRadius(clampedRadius, clampedRadius)
+
+  clipPath(cached.topLeftHalf) {
     drawRoundRect(
       color = topLeftColor,
       topLeft = topLeftOffset,
       size = boxSize,
       cornerRadius = cr,
-      style = Stroke(width = strokeWidth),
+      style = stroke,
     )
   }
-  clipPath(bottomRightHalf) {
+  clipPath(cached.bottomRightHalf) {
     drawRoundRect(
       color = bottomRightColor,
       topLeft = topLeftOffset,
       size = boxSize,
       cornerRadius = cr,
-      style = Stroke(width = strokeWidth),
+      style = stroke,
     )
   }
 }
@@ -351,16 +380,19 @@ fun ChassisTitleBar(
     return
   }
 
+  val titleBrush =
+    remember(skin.chassis.titleBarActiveStart, skin.chassis.titleBarActiveEnd) {
+      Brush.horizontalGradient(
+        listOf(skin.chassis.titleBarActiveStart, skin.chassis.titleBarActiveEnd, skin.chassis.titleBarActiveStart),
+      )
+    }
+
   Row(
     modifier =
       modifier
         .fillMaxWidth()
         .height(22.dp)
-        .background(
-          Brush.horizontalGradient(
-            listOf(skin.chassis.titleBarActiveStart, skin.chassis.titleBarActiveEnd, skin.chassis.titleBarActiveStart),
-          ),
-        )
+        .background(titleBrush)
         .padding(horizontal = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp),

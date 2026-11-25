@@ -207,16 +207,16 @@ class DroidAmpViewModel(
 
   val signalPathSnapshot: StateFlow<SignalPathSnapshot> =
     combine(
-      playbackState,
+      playbackState.map { it.currentTrack to it.equalizer }.distinctUntilChanged(),
       dspSettings,
       parametricEqState,
       activeOutputDevice,
       usbDacRouteStatus,
-    ) { pb, dsp, peq, dev, dac ->
+    ) { (currentTrack, eqState), dsp, peq, dev, dac ->
       SignalPathTelemetry.buildSnapshot(
-        track = pb.currentTrack,
+        track = currentTrack,
         dspSettings = dsp,
-        equalizerState = pb.equalizer,
+        equalizerState = eqState,
         parametricEqState = peq,
         outputDevice = dev,
         usbDacRouteStatus = dac,
@@ -495,6 +495,16 @@ class DroidAmpViewModel(
 
   fun toggleEqVisible() {
     _uiState.update { it.copy(isEqVisible = !it.isEqVisible) }
+  }
+
+  fun setUiVisibility(
+    isAppForeground: Boolean,
+    isDeckVisible: Boolean,
+  ) {
+    audioEngine.setUiVisibility(
+      isAppForeground = isAppForeground,
+      isDeckVisible = isDeckVisible,
+    )
   }
 
   fun expandSheetRememberedMode() {

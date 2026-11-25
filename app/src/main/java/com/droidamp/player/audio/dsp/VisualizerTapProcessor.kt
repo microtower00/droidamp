@@ -9,6 +9,7 @@ import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.audio.audiophile.TruePeakDetector
 import com.droidamp.player.audio.audiophile.TruePeakSnapshot
 import com.droidamp.player.domain.model.VisualizerFrame
+import com.droidamp.player.domain.model.VisualizerMode
 import java.nio.ByteBuffer
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -29,6 +30,12 @@ class VisualizerTapProcessor(
   var limiterGainReductionProvider: () -> Float = { 0f }
 
   @Volatile
+  var activeVisualizerMode: VisualizerMode = VisualizerMode.SPECTRUM
+
+  @Volatile
+  var capturePcmForVisualizer: Boolean = true
+
+  @Volatile
   private var activeSampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ
 
   // Reader-thread scratch buffers (never touched by the audio render thread).
@@ -39,8 +46,21 @@ class VisualizerTapProcessor(
   private val magnitudes = FloatArray(fft.size / 2)
   private val smoothedBars = FloatArray(VisualizerFrame.SPECTRUM_BAR_COUNT)
   private val peakDots = FloatArray(VisualizerFrame.SPECTRUM_BAR_COUNT)
+  private val cachedBandLowBins = IntArray(VisualizerFrame.SPECTRUM_BAR_COUNT)
+  private val cachedBandHighBins = IntArray(VisualizerFrame.SPECTRUM_BAR_COUNT)
+  private var cachedBinSampleRateHz: Int = -1
   private var readCursorPos: Long = 0L
   private var lastReadNanos: Long = 0L
+
+  fun setVisualizerConfig(
+    mode: VisualizerMode,
+    capturePcm: Boolean,
+  ) {
+    activeVisualizerMode = mode
+    capturePcmForVisualizer = capturePcm
+    truePeakDetector.fullPrecisionMeteringEnabled =
+      capturePcm && mode == VisualizerMode.VU_TRUE_PEAK
+  }
 
   override fun onConfigure(
     inputAudioFormat: AudioProcessor.AudioFormat,
@@ -94,14 +114,19 @@ class VisualizerTapProcessor(
 
     val format = inputAudioFormat
     val startPos = inputBuffer.position()
+    val shouldWriteRing =
+      capturePcmForVisualizer &&
+        (activeVisualizerMode == VisualizerMode.SPECTRUM || activeVisualizerMode == VisualizerMode.OSCILLOSCOPE)
     when (format.encoding) {
       C.ENCODING_PCM_16BIT -> {
-        ringBuffer.writeInterleavedPcm16(
-          buffer = inputBuffer,
-          startOffset = startPos,
-          byteCount = remaining,
-          channelCount = format.channelCount,
-        )
+        if (shouldWriteRing) {
+          ringBuffer.writeInterleavedPcm16(
+            buffer = inputBuffer,
+            startOffset = startPos,
+            byteCount = remaining,
+            channelCount = format.channelCount,
+          )
+        }
         if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
           truePeakDetector.processInterleavedPcm16(
             buffer = inputBuffer,
@@ -112,12 +137,14 @@ class VisualizerTapProcessor(
         }
       }
       C.ENCODING_PCM_FLOAT -> {
-        ringBuffer.writeInterleavedPcmFloat(
-          buffer = inputBuffer,
-          startOffset = startPos,
-          byteCount = remaining,
-          channelCount = format.channelCount,
-        )
+        if (shouldWriteRing) {
+          ringBuffer.writeInterleavedPcmFloat(
+            buffer = inputBuffer,
+            startOffset = startPos,
+            byteCount = remaining,
+            channelCount = format.channelCount,
+          )
+        }
         if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
           truePeakDetector.processInterleavedFloat(
             buffer = inputBuffer,
@@ -158,6 +185,32 @@ class VisualizerTapProcessor(
         readCursorPos = 0L
         lastReadNanos = 0L
         return decayToSilentLocked()
+      }
+
+      val mode = activeVisualizerMode
+      if (mode == VisualizerMode.OFF) {
+        return VisualizerFrame.SILENT
+      }
+      if (mode == VisualizerMode.VU_TRUE_PEAK || !capturePcmForVisualizer) {
+        val tp =
+          if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+            truePeakDetector.readSnapshot(isPlaying = true)
+          } else {
+            TruePeakSnapshot.SILENT
+          }
+        return VisualizerFrame(
+          spectrumBars = EMPTY_SPECTRUM_BARS,
+          peakDots = EMPTY_SPECTRUM_BARS,
+          waveform = EMPTY_WAVEFORM,
+          leftRmsDb = tp.leftRmsDb,
+          rightRmsDb = tp.rightRmsDb,
+          leftTruePeakDbtp = tp.leftTruePeakDbtp,
+          rightTruePeakDbtp = tp.rightTruePeakDbtp,
+          leftPeakHoldDbtp = tp.leftPeakHoldDbtp,
+          rightPeakHoldDbtp = tp.rightPeakHoldDbtp,
+          limiterGainReductionDb = limiterGainReductionProvider(),
+          clippedSticky = tp.clippedSticky,
+        )
       }
 
       val latestWrite = ringBuffer.latestWritePosition()
@@ -206,7 +259,7 @@ class VisualizerTapProcessor(
           VisualizerFrame(
             spectrumBars = smoothedBars.copyOf(),
             peakDots = peakDots.copyOf(),
-            waveform = FloatArray(VisualizerFrame.WAVEFORM_SAMPLE_COUNT),
+            waveform = EMPTY_WAVEFORM,
             leftRmsDb = tp.leftRmsDb,
             rightRmsDb = tp.rightRmsDb,
             leftTruePeakDbtp = tp.leftTruePeakDbtp,
@@ -219,32 +272,27 @@ class VisualizerTapProcessor(
         }
       }
 
-      fft.computeSpectrumMagnitudes(sampleWindow, fftReal, fftImag, magnitudes)
+      if (mode == VisualizerMode.SPECTRUM) {
+        fft.computeSpectrumMagnitudes(sampleWindow, fftReal, fftImag, magnitudes)
+        ensureSpectrumBandBinsLocked(sampleRate)
 
-      val maxFreq = minOf(MAX_VISUALIZER_FREQ_HZ, sampleRate * 0.48f)
-      val minFreq = minOf(MIN_VISUALIZER_FREQ_HZ, maxFreq * 0.25f)
-      val ratio = maxFreq / minFreq
-      val binHz = sampleRate.toFloat() / fft.size.toFloat()
-      val maxBin = magnitudes.size - 1
+        for (band in 0 until VisualizerFrame.SPECTRUM_BAR_COUNT) {
+          val lowBin = cachedBandLowBins[band]
+          val highBin = cachedBandHighBins[band]
 
-      for (band in 0 until VisualizerFrame.SPECTRUM_BAR_COUNT) {
-        val fLow = minFreq * ratio.pow(band.toFloat() / VisualizerFrame.SPECTRUM_BAR_COUNT)
-        val fHigh = minFreq * ratio.pow((band + 1).toFloat() / VisualizerFrame.SPECTRUM_BAR_COUNT)
-        val lowBin = floor(fLow / binHz).toInt().coerceIn(1, maxBin)
-        val highBin = ceil(fHigh / binHz).toInt().coerceIn(lowBin, maxBin)
-
-        var bandMag = 0f
-        for (bin in lowBin..highBin) {
-          if (magnitudes[bin] > bandMag) {
-            bandMag = magnitudes[bin]
+          var bandMag = 0f
+          for (bin in lowBin..highBin) {
+            if (magnitudes[bin] > bandMag) {
+              bandMag = magnitudes[bin]
+            }
           }
-        }
 
-        val db = 20f * log10(bandMag.coerceAtLeast(MAGNITUDE_FLOOR))
-        val target = ((db - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0f, 1f)
-        val decayed = (smoothedBars[band] - ACTIVE_BAR_DECAY).coerceAtLeast(0f)
-        smoothedBars[band] = maxOf(target, decayed)
-        peakDots[band] = maxOf(smoothedBars[band], (peakDots[band] - ACTIVE_PEAK_DECAY).coerceAtLeast(0f))
+          val db = 20f * log10(bandMag.coerceAtLeast(MAGNITUDE_FLOOR))
+          val target = ((db - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0f, 1f)
+          val decayed = (smoothedBars[band] - ACTIVE_BAR_DECAY).coerceAtLeast(0f)
+          smoothedBars[band] = maxOf(target, decayed)
+          peakDots[band] = maxOf(smoothedBars[band], (peakDots[band] - ACTIVE_PEAK_DECAY).coerceAtLeast(0f))
+        }
       }
 
       val waveform = FloatArray(VisualizerFrame.WAVEFORM_SAMPLE_COUNT)
@@ -267,8 +315,8 @@ class VisualizerTapProcessor(
           TruePeakSnapshot.SILENT
         }
       return VisualizerFrame(
-        spectrumBars = smoothedBars.copyOf(),
-        peakDots = peakDots.copyOf(),
+        spectrumBars = if (mode == VisualizerMode.SPECTRUM) smoothedBars.copyOf() else EMPTY_SPECTRUM_BARS,
+        peakDots = if (mode == VisualizerMode.SPECTRUM) peakDots.copyOf() else EMPTY_SPECTRUM_BARS,
         waveform = waveform,
         leftRmsDb = tp.leftRmsDb,
         rightRmsDb = tp.rightRmsDb,
@@ -280,6 +328,24 @@ class VisualizerTapProcessor(
         clippedSticky = tp.clippedSticky,
       )
     }
+
+  private fun ensureSpectrumBandBinsLocked(sampleRate: Int) {
+    if (cachedBinSampleRateHz == sampleRate) return
+    val maxFreq = minOf(MAX_VISUALIZER_FREQ_HZ, sampleRate * 0.48f)
+    val minFreq = minOf(MIN_VISUALIZER_FREQ_HZ, maxFreq * 0.25f)
+    val ratio = maxFreq / minFreq
+    val binHz = sampleRate.toFloat() / fft.size.toFloat()
+    val maxBin = magnitudes.size - 1
+    for (band in 0 until VisualizerFrame.SPECTRUM_BAR_COUNT) {
+      val fLow = minFreq * ratio.pow(band.toFloat() / VisualizerFrame.SPECTRUM_BAR_COUNT)
+      val fHigh = minFreq * ratio.pow((band + 1).toFloat() / VisualizerFrame.SPECTRUM_BAR_COUNT)
+      val lowBin = floor(fLow / binHz).toInt().coerceIn(1, maxBin)
+      val highBin = ceil(fHigh / binHz).toInt().coerceIn(lowBin, maxBin)
+      cachedBandLowBins[band] = lowBin
+      cachedBandHighBins[band] = highBin
+    }
+    cachedBinSampleRateHz = sampleRate
+  }
 
   fun clearClipIndicator() {
     truePeakDetector.clearClipLatch()
@@ -325,7 +391,7 @@ class VisualizerTapProcessor(
       VisualizerFrame(
         spectrumBars = smoothedBars.copyOf(),
         peakDots = peakDots.copyOf(),
-        waveform = FloatArray(VisualizerFrame.WAVEFORM_SAMPLE_COUNT),
+        waveform = EMPTY_WAVEFORM,
         leftRmsDb = tp.leftRmsDb,
         rightRmsDb = tp.rightRmsDb,
         leftTruePeakDbtp = tp.leftTruePeakDbtp,
@@ -347,6 +413,8 @@ class VisualizerTapProcessor(
 
   companion object {
     const val DEFAULT_SAMPLE_RATE_HZ = 44_100
+    private val EMPTY_SPECTRUM_BARS = FloatArray(VisualizerFrame.SPECTRUM_BAR_COUNT)
+    private val EMPTY_WAVEFORM = FloatArray(VisualizerFrame.WAVEFORM_SAMPLE_COUNT)
     private const val MIN_VISUALIZER_FREQ_HZ = 50f
     private const val MAX_VISUALIZER_FREQ_HZ = 16_000f
     private const val MIN_DB = -60f

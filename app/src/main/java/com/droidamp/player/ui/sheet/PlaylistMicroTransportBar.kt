@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,10 +34,9 @@ fun PlaylistMicroTransportBar(
   onStop: () -> Unit,
   onNext: () -> Unit,
   modifier: Modifier = Modifier,
+  positionMsProvider: () -> Long = { playbackState.positionMs },
 ) {
   val skin = LocalDroidAmpSkin.current
-  val currentTime = formatWinampDuration(playbackState.positionMs)
-  val totalTime = formatWinampDuration(playbackState.totalQueueDurationMs)
 
   Row(
     modifier = modifier.fillMaxWidth(),
@@ -88,13 +90,32 @@ fun PlaylistMicroTransportBar(
       modifier = Modifier.height(28.dp),
       contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
     ) {
-      Text(
-        text = "$currentTime/$totalTime",
-        style = skin.typography.vfdInfo,
-        color = skin.vfd.phosphorPrimary,
-        maxLines = 1,
+      MicroTransportClockText(
+        positionMsProvider = positionMsProvider,
+        totalDurationMs = playbackState.totalQueueDurationMs,
         modifier = Modifier.align(Alignment.Center),
       )
     }
   }
+}
+
+@Composable
+private fun MicroTransportClockText(
+  positionMsProvider: () -> Long,
+  totalDurationMs: Long,
+  modifier: Modifier = Modifier,
+) {
+  val skin = LocalDroidAmpSkin.current
+  val positionSec by remember(positionMsProvider) {
+    derivedStateOf { (positionMsProvider() / 1000L).coerceAtLeast(0L) }
+  }
+  val currentTime = remember(positionSec) { formatWinampDuration(positionSec * 1000L) }
+  val totalTime = remember(totalDurationMs) { formatWinampDuration(totalDurationMs) }
+  Text(
+    text = "$currentTime/$totalTime",
+    style = skin.typography.vfdInfo,
+    color = skin.vfd.phosphorPrimary,
+    maxLines = 1,
+    modifier = modifier,
+  )
 }

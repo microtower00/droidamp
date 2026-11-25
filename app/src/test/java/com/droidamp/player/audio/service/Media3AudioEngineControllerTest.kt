@@ -82,6 +82,9 @@ class Media3AudioEngineControllerTest {
     var seekToCount = 0
     var handleAudioBecomingNoisyEnabled = true
     var lastLowLatencyAudioBuffer: Boolean? = null
+    var lastVisualizerConfig: Pair<VisualizerMode, Boolean>? = null
+    var readVisualizerFrameCount = 0
+    var crossfadeTickCount = 0
 
     override fun setListener(listener: AudioEngineGateway.Listener?) {
       this.gatewayListener = listener
@@ -171,8 +174,18 @@ class Media3AudioEngineControllerTest {
       dspChain.setReplayGainMetadata(metadata)
     }
 
-    override fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame =
-      dspChain.readVisualizerFrame(isPlaying)
+    override fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame {
+      readVisualizerFrameCount++
+      return dspChain.readVisualizerFrame(isPlaying)
+    }
+
+    override fun applyVisualizerConfig(
+      mode: VisualizerMode,
+      capturePcm: Boolean,
+    ) {
+      lastVisualizerConfig = mode to capturePcm
+      dspChain.setVisualizerConfig(mode, capturePcm)
+    }
 
     override fun resetVisualizer() {
       dspChain.resetVisualizer()
@@ -189,7 +202,7 @@ class Media3AudioEngineControllerTest {
       currentTrack: AudioTrack?,
       nextCandidate: CrossfadeController.NextTrackCandidate?,
     ) {
-      // No-op in gateway unit tests unless overridden
+      crossfadeTickCount++
     }
 
     override fun cancelCrossfade() {
@@ -1085,6 +1098,84 @@ class Media3AudioEngineControllerTest {
     gateway.gatewayListener?.onCrossfadeTrackAdvanced(3, c3)
     assertEquals(3, controller.playbackState.value.currentIndex)
     assertEquals(PlaybackStatus.PLAYING, controller.playbackState.value.status)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun setUiVisibility_backgroundedOrDeckHidden_parksPollingJobsAndPushesCaptureConfig() = runTest {
+    val store = createPreferencesStore(File(tempFolder.root, "vis_gate.preferences_pb"), backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, this)
+    controller.awaitInitialHydration()
+
+    val tracks = listOf(track("v1", durationMs = 180_000L))
+    controller.replaceQueue(tracks, startIndex = 0, autoPlay = true)
+    advanceTimeBy(40L)
+    runCurrent()
+    assertEquals(VisualizerMode.SPECTRUM to true, gateway.lastVisualizerConfig)
+    val pollsBeforeHide = gateway.readVisualizerFrameCount
+    assertTrue(pollsBeforeHide > 0)
+
+    // Expanding queue sheet hides deck while keeping app foregrounded -> parks visualizer polling
+    controller.setUiVisibility(isAppForeground = true, isDeckVisible = false)
+    assertEquals(VisualizerMode.SPECTRUM to false, gateway.lastVisualizerConfig)
+    assertEquals(VisualizerFrame.SILENT, controller.visualizerFrame.value)
+    val pollsAfterDeckHide = gateway.readVisualizerFrameCount
+    advanceTimeBy(200L)
+    runCurrent()
+    assertEquals(pollsAfterDeckHide, gateway.readVisualizerFrameCount)
+
+    // App backgrounded with crossfade disabled -> parks positionJob too (advanceUntilIdle terminates!)
+    gateway.positionMs = 45_000L
+    controller.setUiVisibility(isAppForeground = false, isDeckVisible = false)
+    advanceUntilIdle()
+    // positionMs was NOT polled while backgrounded without crossfade
+    assertTrue(controller.playbackState.value.positionMs < 45_000L)
+
+    // Returning to foreground immediately refreshes positionMs from gateway and resumes polling
+    controller.setUiVisibility(isAppForeground = true, isDeckVisible = true)
+    assertEquals(45_000L, controller.playbackState.value.positionMs)
+    assertEquals(VisualizerMode.SPECTRUM to true, gateway.lastVisualizerConfig)
+    advanceTimeBy(32L)
+    runCurrent()
+    assertTrue(gateway.readVisualizerFrameCount > pollsAfterDeckHide)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun setUiVisibility_backgroundedWithCrossfade_throttlesFarFromWindowAndWakesInWindow() = runTest {
+    val store = createPreferencesStore(File(tempFolder.root, "vis_xfade.preferences_pb"), backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, this)
+    controller.awaitInitialHydration()
+
+    controller.setDspSettings(DspSettings(crossfadeSeconds = 4))
+    val tracks = listOf(track("x1", durationMs = 120_000L), track("x2", durationMs = 120_000L))
+    controller.replaceQueue(tracks, startIndex = 0, autoPlay = true)
+    gateway.positionMs = 10_000L
+
+    // Background far from crossfade trigger window (110s remaining vs 5.5s trigger window):
+    // ticks at 0ms then sleeps up to 1,500ms instead of waking at 100ms (<= 2 ticks in 1,000ms).
+    controller.setUiVisibility(isAppForeground = false, isDeckVisible = false)
+    gateway.crossfadeTickCount = 0
+    advanceTimeBy(1_000L)
+    runCurrent()
+    assertTrue("Expected throttled background ticks <= 2, got ${gateway.crossfadeTickCount}", gateway.crossfadeTickCount <= 2)
+    // Background polling does not churn foreground UI positionMs flow
+    assertNotEquals(10_000L, controller.playbackState.value.positionMs)
+
+    // Returning to foreground snaps position and resumes 100ms cadence immediately
+    gateway.positionMs = 117_000L
+    controller.setUiVisibility(isAppForeground = true, isDeckVisible = true)
+    assertEquals(117_000L, controller.playbackState.value.positionMs)
+    val ticksBeforeResume = gateway.crossfadeTickCount
+    advanceTimeBy(350L)
+    runCurrent()
+    assertTrue(gateway.crossfadeTickCount >= ticksBeforeResume + 3)
 
     controller.close()
     advanceUntilIdle()

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -256,25 +257,12 @@ fun MainDeckPanel(
                   mode = playbackState.visualizerMode,
                   onCycleMode = onCycleVisualizerMode,
                 )
-                if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING &&
-                  visualizerFrameProvider().clippedSticky
-                ) {
-                  Box(
-                    modifier =
-                      Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp)
-                        .background(Color(0xDDAA1111))
-                        .clickable(onClick = onClearClipIndicator)
-                        .padding(horizontal = 3.dp, vertical = 1.dp),
-                  ) {
-                    Text(
-                      text = "CLIP",
-                      style = skin.typography.microLabel,
-                      color = Color(0xFFFFE5E5),
-                      maxLines = 1,
-                    )
-                  }
+                if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+                  ClipIndicatorOverlay(
+                    visualizerFrameProvider = visualizerFrameProvider,
+                    onClearClipIndicator = onClearClipIndicator,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp),
+                  )
                 }
               }
             }
@@ -640,3 +628,30 @@ private fun Modifier.drawVfdGestureFeedback(
       )
     }
   }
+
+@Composable
+private fun ClipIndicatorOverlay(
+  visualizerFrameProvider: () -> VisualizerFrame,
+  onClearClipIndicator: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val isClipped by remember(visualizerFrameProvider) {
+    derivedStateOf { visualizerFrameProvider().clippedSticky }
+  }
+  if (!isClipped) return
+  val skin = LocalDroidAmpSkin.current
+  Box(
+    modifier =
+      modifier
+        .background(Color(0xDDAA1111))
+        .clickable(onClick = onClearClipIndicator)
+        .padding(horizontal = 3.dp, vertical = 1.dp),
+  ) {
+    Text(
+      text = "CLIP",
+      style = skin.typography.microLabel,
+      color = Color(0xFFFFE5E5),
+      maxLines = 1,
+    )
+  }
+}

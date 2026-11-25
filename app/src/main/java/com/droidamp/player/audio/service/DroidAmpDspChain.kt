@@ -18,6 +18,7 @@ import com.droidamp.player.audio.dsp.WinampTenBandEqProcessor
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqualizerState
 import com.droidamp.player.domain.model.VisualizerFrame
+import com.droidamp.player.domain.model.VisualizerMode
 
 /**
  * Per-player inline PCM DSP chain in audiophile Winamp processing order:
@@ -171,6 +172,13 @@ class DroidAmpDspChain(
 
   fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame =
     visualizerTapProcessor.readVisualizerFrame(isPlaying)
+
+  fun setVisualizerConfig(
+    mode: VisualizerMode,
+    capturePcm: Boolean,
+  ) {
+    visualizerTapProcessor.setVisualizerConfig(mode, capturePcm)
+  }
 
   fun resetVisualizer() {
     visualizerTapProcessor.resetVisualizer()

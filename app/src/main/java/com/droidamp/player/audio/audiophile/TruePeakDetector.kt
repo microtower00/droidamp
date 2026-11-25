@@ -54,6 +54,9 @@ class TruePeakDetector {
 
   private val stickyClipped = AtomicBoolean(false)
 
+  @Volatile
+  var fullPrecisionMeteringEnabled: Boolean = true
+
   fun configure(sampleRateHz: Int) {
     synchronized(stateLock) {
       this.sampleRateHz = sampleRateHz.coerceAtLeast(8_000)

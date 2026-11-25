@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -63,6 +65,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
@@ -113,7 +118,8 @@ fun DroidAmpRackScreen(
   val density = LocalDensity.current
   val hasActivityResultOwner = LocalActivityResultRegistryOwner.current != null
   val scope = rememberCoroutineScope()
-  val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+  val playbackStateState = viewModel.playbackState.collectAsStateWithLifecycle()
+  val playbackState = playbackStateState.value
   val visualizerFrameState = viewModel.visualizerFrame.collectAsStateWithLifecycle()
   val linkedRoots by viewModel.linkedRoots.collectAsStateWithLifecycle()
   val managedSafFolders by viewModel.managedSafFolders.collectAsStateWithLifecycle()
@@ -136,6 +142,35 @@ fun DroidAmpRackScreen(
   val loudnessScanProgress by viewModel.loudnessScanProgress.collectAsStateWithLifecycle()
   val signalPathSnapshot by viewModel.signalPathSnapshot.collectAsStateWithLifecycle()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var isAppForeground by remember(lifecycleOwner) {
+    mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+  }
+  DisposableEffect(lifecycleOwner) {
+    val observer =
+      LifecycleEventObserver { _, _ ->
+        isAppForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+  LaunchedEffect(isAppForeground, uiState.isSheetExpanded) {
+    viewModel.setUiVisibility(
+      isAppForeground = isAppForeground,
+      isDeckVisible = !uiState.isSheetExpanded,
+    )
+  }
+  val sheetPlaybackState =
+    remember(
+      playbackState.status,
+      playbackState.queue,
+      playbackState.currentIndex,
+      playbackState.shuffle,
+      playbackState.repeatMode,
+    ) {
+      playbackState.copy(positionMs = 0L)
+    }
 
   var showSignalPathInspector by remember { mutableStateOf(false) }
 
@@ -683,17 +718,13 @@ fun DroidAmpRackScreen(
           }
       }
 
-      val currentPan = panOffsetPx.value.coerceIn(0f, maxPanPx)
-      val browserTopPx = (instrumentHeightPx - currentPan).coerceAtLeast(statusBarTopPx)
-      val browserHeightDp = with(density) { (fullHeightPx - browserTopPx).coerceAtLeast(minBrowserHeightPx).toDp() }
-
       // Top Stereo Section: status-bar spacer + Main Deck + Collapsible EQ + non-interactive swipe buffer
       // Translates smoothly UP behind the adaptive status-bar scrim as the user pans (ADR-023 / ADR-024)
       Column(
         modifier =
           Modifier
             .fillMaxWidth()
-            .offset { IntOffset(0, (-currentPan).roundToInt()) }
+            .offset { IntOffset(0, (-panOffsetPx.value.coerceIn(0f, maxPanPx)).roundToInt()) }
             .onGloballyPositioned { coords ->
               val h = coords.size.height.toFloat()
               if (h > 0f) instrumentHeightPx = h
@@ -881,14 +912,34 @@ fun DroidAmpRackScreen(
         modifier =
           Modifier
             .fillMaxWidth()
-            .height(browserHeightDp)
-            .offset { IntOffset(0, browserTopPx.roundToInt()) },
+            .offset {
+              val currentPan = panOffsetPx.value.coerceIn(0f, maxPanPx)
+              val browserTopPx = (instrumentHeightPx - currentPan).coerceAtLeast(statusBarTopPx)
+              IntOffset(0, browserTopPx.roundToInt())
+            }
+            .layout { measurable, boxConstraints ->
+              val currentPan = panOffsetPx.value.coerceIn(0f, maxPanPx)
+              val browserTopPx = (instrumentHeightPx - currentPan).coerceAtLeast(statusBarTopPx)
+              val targetH =
+                (fullHeightPx - browserTopPx)
+                  .coerceAtLeast(minBrowserHeightPx)
+                  .roundToInt()
+                  .coerceIn(boxConstraints.minHeight, boxConstraints.maxHeight)
+              val placeable =
+                measurable.measure(
+                  boxConstraints.copy(minHeight = targetH, maxHeight = targetH),
+                )
+              layout(placeable.width, placeable.height) {
+                placeable.placeRelative(0, 0)
+              }
+            },
       ) {
         UnifiedQueueLibraryPanel(
           isExpanded = uiState.isSheetExpanded,
           sheetMode = uiState.sheetMode,
           hasLinkedRoots = hasLinkedRoots,
-          playbackState = playbackState,
+          playbackState = sheetPlaybackState,
+          positionMsProvider = { playbackStateState.value.positionMs },
           selectedPlaylistIndices = uiState.selectedPlaylistIndices,
           showJumpFilter = uiState.showJumpFilter,
           jumpFilterQuery = uiState.jumpFilterQuery,

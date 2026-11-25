@@ -81,6 +81,7 @@ fun UnifiedQueueLibraryPanel(
   sheetMode: SheetMode,
   hasLinkedRoots: Boolean,
   playbackState: PlaybackState,
+  positionMsProvider: () -> Long = { playbackState.positionMs },
   selectedPlaylistIndices: Set<Int>,
   showJumpFilter: Boolean,
   jumpFilterQuery: String,
@@ -560,6 +561,7 @@ fun UnifiedQueueLibraryPanel(
         ) {
           PlaylistMicroTransportBar(
             playbackState = playbackState,
+            positionMsProvider = positionMsProvider,
             onPrev = onPrev,
             onPlay = onPlay,
             onPause = onPause,

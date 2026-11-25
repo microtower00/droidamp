@@ -39,6 +39,7 @@ import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.VisualizerFrame
+import com.droidamp.player.domain.model.VisualizerMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1043,6 +1044,14 @@ class DroidAmpPlaybackService : MediaSessionService() {
 
     override fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame =
       activeChain().readVisualizerFrame(isPlaying)
+
+    override fun applyVisualizerConfig(
+      mode: VisualizerMode,
+      capturePcm: Boolean,
+    ) {
+      chain0.setVisualizerConfig(mode, capturePcm)
+      chain1.setVisualizerConfig(mode, capturePcm)
+    }
 
     override fun resetVisualizer() {
       chain0.resetVisualizer()

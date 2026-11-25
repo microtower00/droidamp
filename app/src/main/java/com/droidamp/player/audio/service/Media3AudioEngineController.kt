@@ -107,6 +107,10 @@ interface AudioEngineGateway {
   fun applyBalance(balanceMinus127To127: Int)
   fun applyReplayGainMetadata(metadata: ReplayGainMetadata)
   fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame
+  fun applyVisualizerConfig(
+    mode: VisualizerMode,
+    capturePcm: Boolean,
+  ) {}
   fun resetVisualizer()
   fun clearClipIndicator() {}
   fun currentPositionMs(): Long
@@ -191,10 +195,13 @@ class Media3AudioEngineController(
   private var visualizerJob: Job? = null
   private var positionJob: Job? = null
   private var hydrationJob: Job? = null
+  private var isAppForeground = true
+  private var isDeckVisible = true
   private var closed = false
 
   init {
     gateway.setListener(this)
+    pushVisualizerConfig()
     gateway.applyOutputDeviceIsHeadphoneOrUsbDac(systemAudioBridge.activeOutputDevice.value.isHeadphoneOrUsbDac)
     if (isSystemSyncActive()) {
       val sysVol = systemAudioBridge.getStreamVolume0To255()
@@ -308,6 +315,8 @@ class Media3AudioEngineController(
     gateway.applyBalance(resolvedBalance)
     gateway.setShuffleEnabled(resolvedShuffle)
     gateway.setRepeatMode(resolvedRepeat)
+    pushVisualizerConfig()
+    syncPollingForVisibility()
 
     if (!isSystemSyncActive() && coldLaunchResetApplied && isStopped && snapshot.volume != resolvedVolume) {
       preferencesStore.saveVolume(resolvedVolume)
@@ -1209,14 +1218,37 @@ class Media3AudioEngineController(
       state.copy(visualizerMode = nextMode)
     }
     if (nextMode == VisualizerMode.OFF) {
+      pushVisualizerConfig()
       visualizerJob?.cancel()
       visualizerJob = null
       gateway.resetVisualizer()
       _visualizerFrame.value = VisualizerFrame.SILENT
     } else if (_playbackState.value.status == PlaybackStatus.PLAYING) {
+      pushVisualizerConfig()
       startVisualizerPollingIfNeeded()
+    } else {
+      pushVisualizerConfig()
     }
     persistAsync { preferencesStore.saveVisualizerMode(nextMode) }
+  }
+
+  override fun setUiVisibility(
+    isAppForeground: Boolean,
+    isDeckVisible: Boolean,
+  ) {
+    if (closed) return
+    val foregroundChanged = this.isAppForeground != isAppForeground
+    val changed = foregroundChanged || this.isDeckVisible != isDeckVisible
+    if (!changed) return
+    this.isAppForeground = isAppForeground
+    this.isDeckVisible = isDeckVisible
+    pushVisualizerConfig()
+    if (foregroundChanged && isAppForeground && _playbackState.value.status == PlaybackStatus.PLAYING) {
+      refreshPlaybackPositionNow()
+      positionJob?.cancel()
+      positionJob = null
+    }
+    syncPollingForVisibility()
   }
 
   override fun clearClipIndicator() {
@@ -1231,6 +1263,7 @@ class Media3AudioEngineController(
     dspSettingsModifiedInSession = true
     _dspSettings.value = sanitized
     gateway.applyDspSettings(sanitized)
+    syncPollingForVisibility()
     persistAsync { preferencesStore.saveDspSettings(sanitized) }
   }
 
@@ -1502,6 +1535,7 @@ class Media3AudioEngineController(
     if (snapshot.status == PlaybackStatus.PLAYING) {
       ensurePollingJobs()
     }
+    pushVisualizerConfig()
   }
 
   private fun handleNaturalTrackEnd() {
@@ -1595,24 +1629,67 @@ class Media3AudioEngineController(
   }
 
   private fun ensurePollingJobs() {
-    startPositionPollingIfNeeded()
-    startVisualizerPollingIfNeeded()
+    syncPollingForVisibility()
+  }
+
+  private fun pushVisualizerConfig() {
+    val mode = _playbackState.value.visualizerMode
+    val capturePcm = isAppForeground && isDeckVisible && mode != VisualizerMode.OFF
+    gateway.applyVisualizerConfig(mode, capturePcm)
+  }
+
+  private fun needsBackgroundPositionPolling(): Boolean =
+    _dspSettings.value.crossfadeSeconds > 0
+
+  private fun refreshPlaybackPositionNow() {
+    val state = _playbackState.value
+    val livePos = gateway.currentPositionMs().coerceAtLeast(0L)
+    val liveDur = maxOf(state.durationMs, gateway.currentDurationMs()).coerceAtLeast(0L)
+    val clampedPos = if (liveDur > 0L) livePos.coerceAtMost(liveDur) else livePos
+    if (clampedPos != state.positionMs) {
+      _playbackState.update { it.copy(positionMs = clampedPos) }
+    }
+  }
+
+  private fun syncPollingForVisibility() {
+    if (closed) return
+    val isPlaying = _playbackState.value.status == PlaybackStatus.PLAYING
+    if (!isPlaying) {
+      positionJob?.cancel()
+      positionJob = null
+    } else if (!isAppForeground && !needsBackgroundPositionPolling()) {
+      positionJob?.cancel()
+      positionJob = null
+    } else {
+      startPositionPollingIfNeeded()
+    }
+
+    val visMode = _playbackState.value.visualizerMode
+    if (!isAppForeground || !isDeckVisible || visMode == VisualizerMode.OFF) {
+      visualizerJob?.cancel()
+      visualizerJob = null
+      gateway.resetVisualizer()
+      _visualizerFrame.value = VisualizerFrame.SILENT
+    } else if (isPlaying) {
+      startVisualizerPollingIfNeeded()
+    }
   }
 
   private fun startPositionPollingIfNeeded() {
     if (closed || positionJob?.isActive == true) return
+    if (!isAppForeground && !needsBackgroundPositionPolling()) return
     positionJob =
       scope.launch {
         while (isActive && !closed) {
           val state = _playbackState.value
-          if (state.status != PlaybackStatus.PLAYING) {
+          if (state.status != PlaybackStatus.PLAYING || (!isAppForeground && !needsBackgroundPositionPolling())) {
             break
           }
           val livePos = gateway.currentPositionMs().coerceAtLeast(0L)
           val liveDur =
             maxOf(state.durationMs, gateway.currentDurationMs()).coerceAtLeast(0L)
           val clampedPos = if (liveDur > 0L) livePos.coerceAtMost(liveDur) else livePos
-          if (clampedPos != state.positionMs) {
+          if (isAppForeground && clampedPos != state.positionMs) {
             _playbackState.update { it.copy(positionMs = clampedPos) }
           }
           val dsp = _dspSettings.value
@@ -1626,7 +1703,19 @@ class Media3AudioEngineController(
               nextCandidate = nextCandidate,
             )
           }
-          delay(positionPollIntervalMs)
+          val nextDelayMs =
+            if (!isAppForeground && dsp.crossfadeSeconds > 0 && liveDur > 0L) {
+              val remainingMs = (liveDur - clampedPos).coerceAtLeast(0L)
+              val triggerWindowMs = dsp.crossfadeSeconds * 1000L + 1_500L
+              if (remainingMs > triggerWindowMs) {
+                ((remainingMs - triggerWindowMs) / 2L).coerceIn(positionPollIntervalMs, 1_500L)
+              } else {
+                positionPollIntervalMs
+              }
+            } else {
+              positionPollIntervalMs
+            }
+          delay(nextDelayMs)
         }
         positionJob = null
       }
@@ -1634,7 +1723,8 @@ class Media3AudioEngineController(
 
   private fun startVisualizerPollingIfNeeded() {
     if (closed || visualizerJob?.isActive == true) return
-    if (_playbackState.value.visualizerMode == VisualizerMode.OFF) {
+    if (!isAppForeground || !isDeckVisible || _playbackState.value.visualizerMode == VisualizerMode.OFF) {
+      gateway.resetVisualizer()
       _visualizerFrame.value = VisualizerFrame.SILENT
       return
     }
@@ -1642,7 +1732,7 @@ class Media3AudioEngineController(
       scope.launch {
         while (isActive && !closed) {
           val state = _playbackState.value
-          if (state.visualizerMode == VisualizerMode.OFF) {
+          if (!isAppForeground || !isDeckVisible || state.visualizerMode == VisualizerMode.OFF) {
             gateway.resetVisualizer()
             _visualizerFrame.value = VisualizerFrame.SILENT
             break
@@ -1691,7 +1781,7 @@ class Media3AudioEngineController(
   }
 
   companion object {
-    const val VISUALIZER_POLL_INTERVAL_MS = 8L
+    const val VISUALIZER_POLL_INTERVAL_MS = 16L
     const val POSITION_POLL_INTERVAL_MS = 100L
     const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
     const val SYSTEM_VOLUME_ECHO_WINDOW_MS = 350L
@@ -1742,6 +1832,7 @@ internal class ServiceBindingAudioEngineGateway(
   private var pendingRepeatMode: RepeatMode? = null
   private var pendingShuffle: Boolean? = null
   private var pendingReplayGain: ReplayGainMetadata? = null
+  private var pendingVisualizerConfig: Pair<VisualizerMode, Boolean>? = null
   private var pendingHandleNoisy: Boolean? = null
   private var pendingLowLatencyAudioBuffer: Boolean? = null
   private var pendingQueue: Triple<List<AudioTrack>, Int, Boolean>? = null
@@ -1807,6 +1898,9 @@ internal class ServiceBindingAudioEngineGateway(
     pendingRepeatMode?.let(gateway::setRepeatMode)
     pendingShuffle?.let(gateway::setShuffleEnabled)
     pendingReplayGain?.let(gateway::applyReplayGainMetadata)
+    pendingVisualizerConfig?.let { (mode, capturePcm) ->
+      gateway.applyVisualizerConfig(mode, capturePcm)
+    }
     pendingHandleNoisy?.let(gateway::setHandleAudioBecomingNoisy)
     pendingLowLatencyAudioBuffer?.let(gateway::setLowLatencyAudioBuffer)
     pendingQueue?.let { (tracks, startIdx, autoPlay) ->
@@ -1942,6 +2036,14 @@ internal class ServiceBindingAudioEngineGateway(
 
   override fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame =
     serviceDelegate?.readVisualizerFrame(isPlaying) ?: VisualizerFrame.SILENT
+
+  override fun applyVisualizerConfig(
+    mode: VisualizerMode,
+    capturePcm: Boolean,
+  ) {
+    pendingVisualizerConfig = mode to capturePcm
+    serviceDelegate?.applyVisualizerConfig(mode, capturePcm)
+  }
 
   override fun resetVisualizer() {
     serviceDelegate?.resetVisualizer()
