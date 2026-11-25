@@ -31,16 +31,11 @@ data class TruePeakSnapshot(
  * to catch inter-sample overs (> 0.0 dBTP) and drive VU meters + sticky CLIP LED.
  */
 class TruePeakDetector {
-  private val stateLock = Any()
+  private val meterLock = Any()
   private val history = FloatArray(MAX_CHANNELS * TAPS_PER_PHASE)
   private var historyWritePos = 0
+  private val resetHistoryPending = AtomicBoolean(false)
   private var sampleRateHz = DEFAULT_SAMPLE_RATE_HZ
-
-  private var leftSumSq = 0.0
-  private var rightSumSq = 0.0
-  private var rmsFrameCount = 0
-  private var leftInstantPeak = 0f
-  private var rightInstantPeak = 0f
 
   private var leftRmsDb = TruePeakSnapshot.FLOOR_DB
   private var rightRmsDb = TruePeakSnapshot.FLOOR_DB
@@ -58,9 +53,12 @@ class TruePeakDetector {
   var fullPrecisionMeteringEnabled: Boolean = true
 
   fun configure(sampleRateHz: Int) {
-    synchronized(stateLock) {
+    history.fill(0f)
+    historyWritePos = 0
+    resetHistoryPending.set(false)
+    synchronized(meterLock) {
       this.sampleRateHz = sampleRateHz.coerceAtLeast(8_000)
-      resetFiltersLocked()
+      resetMetersLocked()
     }
   }
 
@@ -72,14 +70,16 @@ class TruePeakDetector {
 
   fun resetAll() {
     stickyClipped.set(false)
-    synchronized(stateLock) {
-      resetFiltersLocked()
+    resetHistoryPending.set(true)
+    synchronized(meterLock) {
+      resetMetersLocked()
     }
   }
 
   fun resetMetersPreservingClip() {
-    synchronized(stateLock) {
-      resetFiltersLocked()
+    resetHistoryPending.set(true)
+    synchronized(meterLock) {
+      resetMetersLocked()
     }
   }
 
@@ -93,17 +93,67 @@ class TruePeakDetector {
     val bytesPerFrame = channelCount * 4
     val frameCount = byteCount / bytesPerFrame
     if (frameCount <= 0) return
+    consumePendingHistoryReset()
 
-    synchronized(stateLock) {
+    var localLeftSumSq = 0.0
+    var localRightSumSq = 0.0
+    var maxLeftPeak = 0f
+    var maxRightPeak = 0f
+
+    if (!fullPrecisionMeteringEnabled) {
       var pos = startOffset
       for (f in 0 until frameCount) {
         val l = buffer.getFloat(pos)
         val r = if (channelCount >= 2) buffer.getFloat(pos + 4) else l
         pos += bytesPerFrame
-        accumulateFrameLocked(l, r)
+        localLeftSumSq += l.toDouble() * l.toDouble()
+        localRightSumSq += r.toDouble() * r.toDouble()
+        val al = abs(l)
+        val ar = abs(r)
+        if (al > maxLeftPeak) maxLeftPeak = al
+        if (ar > maxRightPeak) maxRightPeak = ar
       }
-      commitAccumulatorsLocked()
+      if (maxOf(maxLeftPeak, maxRightPeak, historyMaxAbs()) < FAST_PATH_CLIP_SAFE_LIMIT) {
+        val tailFrames = minOf(frameCount, TAPS_PER_PHASE)
+        var tailPos = startOffset + (frameCount - tailFrames) * bytesPerFrame
+        for (i in 0 until tailFrames) {
+          val l = buffer.getFloat(tailPos)
+          val r = if (channelCount >= 2) buffer.getFloat(tailPos + 4) else l
+          tailPos += bytesPerFrame
+          pushHistoryFrame(l, r)
+        }
+        commitChunkMeters(localLeftSumSq, localRightSumSq, frameCount, maxLeftPeak, maxRightPeak)
+        return
+      }
     }
+
+    localLeftSumSq = 0.0
+    localRightSumSq = 0.0
+    maxLeftPeak = 0f
+    maxRightPeak = 0f
+    var clippedInChunk = false
+    var wp = historyWritePos
+    var pos = startOffset
+    for (f in 0 until frameCount) {
+      val l = buffer.getFloat(pos)
+      val r = if (channelCount >= 2) buffer.getFloat(pos + 4) else l
+      pos += bytesPerFrame
+
+      history[wp] = l
+      history[TAPS_PER_PHASE + wp] = r
+      val lPeak = evaluateChannel4xTruePeak(channelOffset = 0, latestIndex = wp)
+      val rPeak = evaluateChannel4xTruePeak(channelOffset = TAPS_PER_PHASE, latestIndex = wp)
+      if (lPeak > maxLeftPeak) maxLeftPeak = lPeak
+      if (rPeak > maxRightPeak) maxRightPeak = rPeak
+      if (lPeak > 1.0f || rPeak > 1.0f) clippedInChunk = true
+      localLeftSumSq += l.toDouble() * l.toDouble()
+      localRightSumSq += r.toDouble() * r.toDouble()
+      wp++
+      if (wp >= TAPS_PER_PHASE) wp = 0
+    }
+    historyWritePos = wp
+    if (clippedInChunk) stickyClipped.set(true)
+    commitChunkMeters(localLeftSumSq, localRightSumSq, frameCount, maxLeftPeak, maxRightPeak)
   }
 
   fun processInterleavedPcm16(
@@ -116,17 +166,67 @@ class TruePeakDetector {
     val bytesPerFrame = channelCount * 2
     val frameCount = byteCount / bytesPerFrame
     if (frameCount <= 0) return
+    consumePendingHistoryReset()
 
-    synchronized(stateLock) {
+    var localLeftSumSq = 0.0
+    var localRightSumSq = 0.0
+    var maxLeftPeak = 0f
+    var maxRightPeak = 0f
+
+    if (!fullPrecisionMeteringEnabled) {
       var pos = startOffset
       for (f in 0 until frameCount) {
         val l = buffer.getShort(pos).toFloat() * INV_PCM16
         val r = if (channelCount >= 2) buffer.getShort(pos + 2).toFloat() * INV_PCM16 else l
         pos += bytesPerFrame
-        accumulateFrameLocked(l, r)
+        localLeftSumSq += l.toDouble() * l.toDouble()
+        localRightSumSq += r.toDouble() * r.toDouble()
+        val al = abs(l)
+        val ar = abs(r)
+        if (al > maxLeftPeak) maxLeftPeak = al
+        if (ar > maxRightPeak) maxRightPeak = ar
       }
-      commitAccumulatorsLocked()
+      if (maxOf(maxLeftPeak, maxRightPeak, historyMaxAbs()) < FAST_PATH_CLIP_SAFE_LIMIT) {
+        val tailFrames = minOf(frameCount, TAPS_PER_PHASE)
+        var tailPos = startOffset + (frameCount - tailFrames) * bytesPerFrame
+        for (i in 0 until tailFrames) {
+          val l = buffer.getShort(tailPos).toFloat() * INV_PCM16
+          val r = if (channelCount >= 2) buffer.getShort(tailPos + 2).toFloat() * INV_PCM16 else l
+          tailPos += bytesPerFrame
+          pushHistoryFrame(l, r)
+        }
+        commitChunkMeters(localLeftSumSq, localRightSumSq, frameCount, maxLeftPeak, maxRightPeak)
+        return
+      }
     }
+
+    localLeftSumSq = 0.0
+    localRightSumSq = 0.0
+    maxLeftPeak = 0f
+    maxRightPeak = 0f
+    var clippedInChunk = false
+    var wp = historyWritePos
+    var pos = startOffset
+    for (f in 0 until frameCount) {
+      val l = buffer.getShort(pos).toFloat() * INV_PCM16
+      val r = if (channelCount >= 2) buffer.getShort(pos + 2).toFloat() * INV_PCM16 else l
+      pos += bytesPerFrame
+
+      history[wp] = l
+      history[TAPS_PER_PHASE + wp] = r
+      val lPeak = evaluateChannel4xTruePeak(channelOffset = 0, latestIndex = wp)
+      val rPeak = evaluateChannel4xTruePeak(channelOffset = TAPS_PER_PHASE, latestIndex = wp)
+      if (lPeak > maxLeftPeak) maxLeftPeak = lPeak
+      if (rPeak > maxRightPeak) maxRightPeak = rPeak
+      if (lPeak > 1.0f || rPeak > 1.0f) clippedInChunk = true
+      localLeftSumSq += l.toDouble() * l.toDouble()
+      localRightSumSq += r.toDouble() * r.toDouble()
+      wp++
+      if (wp >= TAPS_PER_PHASE) wp = 0
+    }
+    historyWritePos = wp
+    if (clippedInChunk) stickyClipped.set(true)
+    commitChunkMeters(localLeftSumSq, localRightSumSq, frameCount, maxLeftPeak, maxRightPeak)
   }
 
   fun processStereoArrays(
@@ -135,12 +235,32 @@ class TruePeakDetector {
     frameCount: Int = minOf(leftSamples.size, rightSamples.size),
   ) {
     if (frameCount <= 0) return
-    synchronized(stateLock) {
-      for (i in 0 until frameCount) {
-        accumulateFrameLocked(leftSamples[i], rightSamples[i])
-      }
-      commitAccumulatorsLocked()
+    consumePendingHistoryReset()
+
+    var localLeftSumSq = 0.0
+    var localRightSumSq = 0.0
+    var maxLeftPeak = 0f
+    var maxRightPeak = 0f
+    var clippedInChunk = false
+    var wp = historyWritePos
+    for (i in 0 until frameCount) {
+      val l = leftSamples[i]
+      val r = rightSamples[i]
+      history[wp] = l
+      history[TAPS_PER_PHASE + wp] = r
+      val lPeak = evaluateChannel4xTruePeak(channelOffset = 0, latestIndex = wp)
+      val rPeak = evaluateChannel4xTruePeak(channelOffset = TAPS_PER_PHASE, latestIndex = wp)
+      if (lPeak > maxLeftPeak) maxLeftPeak = lPeak
+      if (rPeak > maxRightPeak) maxRightPeak = rPeak
+      if (lPeak > 1.0f || rPeak > 1.0f) clippedInChunk = true
+      localLeftSumSq += l.toDouble() * l.toDouble()
+      localRightSumSq += r.toDouble() * r.toDouble()
+      wp++
+      if (wp >= TAPS_PER_PHASE) wp = 0
     }
+    historyWritePos = wp
+    if (clippedInChunk) stickyClipped.set(true)
+    commitChunkMeters(localLeftSumSq, localRightSumSq, frameCount, maxLeftPeak, maxRightPeak)
   }
 
   fun processInterleavedFloatArray(
@@ -150,35 +270,55 @@ class TruePeakDetector {
   ) {
     if (channelCount <= 0 || frameCount <= 0) return
     val safeFrames = minOf(frameCount, samples.size / channelCount)
-    synchronized(stateLock) {
-      var pos = 0
-      for (f in 0 until safeFrames) {
-        val l = samples[pos]
-        val r =
-          when {
-            channelCount == 1 -> l
-            channelCount == 2 -> samples[pos + 1]
-            else -> {
-              var peakOther = samples[pos + 1]
-              for (ch in 2 until channelCount) {
-                if (abs(samples[pos + ch]) > abs(peakOther)) {
-                  peakOther = samples[pos + ch]
-                }
+    if (safeFrames <= 0) return
+    consumePendingHistoryReset()
+
+    var localLeftSumSq = 0.0
+    var localRightSumSq = 0.0
+    var maxLeftPeak = 0f
+    var maxRightPeak = 0f
+    var clippedInChunk = false
+    var wp = historyWritePos
+    var pos = 0
+    for (f in 0 until safeFrames) {
+      val l = samples[pos]
+      val r =
+        when {
+          channelCount == 1 -> l
+          channelCount == 2 -> samples[pos + 1]
+          else -> {
+            var peakOther = samples[pos + 1]
+            for (ch in 2 until channelCount) {
+              if (abs(samples[pos + ch]) > abs(peakOther)) {
+                peakOther = samples[pos + ch]
               }
-              peakOther
             }
+            peakOther
           }
-        pos += channelCount
-        accumulateFrameLocked(l, r)
-      }
-      commitAccumulatorsLocked()
+        }
+      pos += channelCount
+
+      history[wp] = l
+      history[TAPS_PER_PHASE + wp] = r
+      val lPeak = evaluateChannel4xTruePeak(channelOffset = 0, latestIndex = wp)
+      val rPeak = evaluateChannel4xTruePeak(channelOffset = TAPS_PER_PHASE, latestIndex = wp)
+      if (lPeak > maxLeftPeak) maxLeftPeak = lPeak
+      if (rPeak > maxRightPeak) maxRightPeak = rPeak
+      if (lPeak > 1.0f || rPeak > 1.0f) clippedInChunk = true
+      localLeftSumSq += l.toDouble() * l.toDouble()
+      localRightSumSq += r.toDouble() * r.toDouble()
+      wp++
+      if (wp >= TAPS_PER_PHASE) wp = 0
     }
+    historyWritePos = wp
+    if (clippedInChunk) stickyClipped.set(true)
+    commitChunkMeters(localLeftSumSq, localRightSumSq, safeFrames, maxLeftPeak, maxRightPeak)
   }
 
-  fun maxObservedTruePeakLinear(): Float = synchronized(stateLock) { sessionMaxTruePeakLinear }
+  fun maxObservedTruePeakLinear(): Float = synchronized(meterLock) { sessionMaxTruePeakLinear }
 
   fun readSnapshot(isPlaying: Boolean): TruePeakSnapshot =
-    synchronized(stateLock) {
+    synchronized(meterLock) {
       val clipped = stickyClipped.get()
       if (!isPlaying) {
         leftRmsDb = (leftRmsDb - PAUSED_DECAY_DB).coerceAtLeast(TruePeakSnapshot.FLOOR_DB)
@@ -235,42 +375,42 @@ class TruePeakDetector {
       )
     }
 
-  private fun accumulateFrameLocked(
-    l: Float,
-    r: Float,
-  ) {
-    history[historyWritePos] = l
-    history[TAPS_PER_PHASE + historyWritePos] = r
-
-    val lPeak = evaluateChannel4xTruePeakLocked(channelOffset = 0, latestIndex = historyWritePos)
-    val rPeak = evaluateChannel4xTruePeakLocked(channelOffset = TAPS_PER_PHASE, latestIndex = historyWritePos)
-
-    if (lPeak > leftInstantPeak) leftInstantPeak = lPeak
-    if (rPeak > rightInstantPeak) rightInstantPeak = rPeak
-    val framePeak = maxOf(lPeak, rPeak)
-    if (framePeak > sessionMaxTruePeakLinear) {
-      sessionMaxTruePeakLinear = framePeak
-    }
-    if (lPeak > 1.0f || rPeak > 1.0f) {
-      stickyClipped.set(true)
-    }
-
-    leftSumSq += l.toDouble() * l.toDouble()
-    rightSumSq += r.toDouble() * r.toDouble()
-    rmsFrameCount++
-
-    historyWritePos++
-    if (historyWritePos >= TAPS_PER_PHASE) {
+  private fun consumePendingHistoryReset() {
+    if (resetHistoryPending.compareAndSet(true, false)) {
+      history.fill(0f)
       historyWritePos = 0
     }
   }
 
-  private fun evaluateChannel4xTruePeakLocked(
+  private fun historyMaxAbs(): Float {
+    var m = 0f
+    val h = history
+    for (i in h.indices) {
+      val a = abs(h[i])
+      if (a > m) m = a
+    }
+    return m
+  }
+
+  private fun pushHistoryFrame(
+    l: Float,
+    r: Float,
+  ) {
+    val wp = historyWritePos
+    history[wp] = l
+    history[TAPS_PER_PHASE + wp] = r
+    var next = wp + 1
+    if (next >= TAPS_PER_PHASE) next = 0
+    historyWritePos = next
+  }
+
+  private fun evaluateChannel4xTruePeak(
     channelOffset: Int,
     latestIndex: Int,
   ): Float {
     // Phase 0 = direct sample aligned at tap 5 (no interpolation loss on native samples)
-    val centerIdx = (latestIndex - CENTER_TAP + TAPS_PER_PHASE) % TAPS_PER_PHASE
+    var centerIdx = latestIndex - CENTER_TAP
+    if (centerIdx < 0) centerIdx += TAPS_PER_PHASE
     var maxPeak = abs(history[channelOffset + centerIdx])
 
     for (phase in 1..3) {
@@ -288,34 +428,40 @@ class TruePeakDetector {
     return maxPeak
   }
 
-  private fun commitAccumulatorsLocked() {
-    val n = rmsFrameCount.coerceAtLeast(1)
+  private fun commitChunkMeters(
+    leftSumSq: Double,
+    rightSumSq: Double,
+    frameCount: Int,
+    leftPeak: Float,
+    rightPeak: Float,
+  ) {
+    val n = frameCount.coerceAtLeast(1)
     val lRmsLinear = sqrt(leftSumSq / n).toFloat()
     val rRmsLinear = sqrt(rightSumSq / n).toFloat()
     val newLRmsDb = linearToDb(lRmsLinear)
     val newRRmsDb = linearToDb(rRmsLinear)
-    val newLTpDb = linearToDb(leftInstantPeak)
-    val newRTpDb = linearToDb(rightInstantPeak)
+    val newLTpDb = linearToDb(leftPeak)
+    val newRTpDb = linearToDb(rightPeak)
 
-    if (newLRmsDb > leftRmsDb) leftRmsDb = newLRmsDb
-    if (newRRmsDb > rightRmsDb) rightRmsDb = newRRmsDb
-    if (newLTpDb > leftTpDb) leftTpDb = newLTpDb
-    if (newRTpDb > rightTpDb) rightTpDb = newRTpDb
+    synchronized(meterLock) {
+      val framePeak = maxOf(leftPeak, rightPeak)
+      if (framePeak > sessionMaxTruePeakLinear) {
+        sessionMaxTruePeakLinear = framePeak
+      }
+      if (newLRmsDb > leftRmsDb) leftRmsDb = newLRmsDb
+      if (newRRmsDb > rightRmsDb) rightRmsDb = newRRmsDb
+      if (newLTpDb > leftTpDb) leftTpDb = newLTpDb
+      if (newRTpDb > rightTpDb) rightTpDb = newRTpDb
 
-    if (newLTpDb >= leftHoldDb) {
-      leftHoldDb = newLTpDb
-      leftHoldTicks = PEAK_HOLD_TICKS
+      if (newLTpDb >= leftHoldDb) {
+        leftHoldDb = newLTpDb
+        leftHoldTicks = PEAK_HOLD_TICKS
+      }
+      if (newRTpDb >= rightHoldDb) {
+        rightHoldDb = newRTpDb
+        rightHoldTicks = PEAK_HOLD_TICKS
+      }
     }
-    if (newRTpDb >= rightHoldDb) {
-      rightHoldDb = newRTpDb
-      rightHoldTicks = PEAK_HOLD_TICKS
-    }
-
-    leftSumSq = 0.0
-    rightSumSq = 0.0
-    rmsFrameCount = 0
-    leftInstantPeak = 0f
-    rightInstantPeak = 0f
   }
 
   private fun linearToDb(linear: Float): Float {
@@ -323,14 +469,7 @@ class TruePeakDetector {
     return (20f * log10(linear)).coerceIn(TruePeakSnapshot.FLOOR_DB, MAX_DBTP)
   }
 
-  private fun resetFiltersLocked() {
-    history.fill(0f)
-    historyWritePos = 0
-    leftSumSq = 0.0
-    rightSumSq = 0.0
-    rmsFrameCount = 0
-    leftInstantPeak = 0f
-    rightInstantPeak = 0f
+  private fun resetMetersLocked() {
     leftRmsDb = TruePeakSnapshot.FLOOR_DB
     rightRmsDb = TruePeakSnapshot.FLOOR_DB
     leftTpDb = TruePeakSnapshot.FLOOR_DB
@@ -359,6 +498,20 @@ class TruePeakDetector {
      * Kaiser/Blackman-Harris windowed sinc normalized per phase for exact 0 dB DC unity gain.
      */
     private val POLYPHASE_COEFFS: Array<FloatArray> = buildPolyphaseCoefficients()
+    private val FAST_PATH_CLIP_SAFE_LIMIT: Float = computeClipSafeLimit(POLYPHASE_COEFFS)
+
+    private fun computeClipSafeLimit(coeffs: Array<FloatArray>): Float {
+      var maxL1 = 1.0
+      for (phase in 1 until coeffs.size) {
+        var sumAbs = 0.0
+        val row = coeffs[phase]
+        for (t in row.indices) {
+          sumAbs += abs(row[t].toDouble())
+        }
+        if (sumAbs > maxL1) maxL1 = sumAbs
+      }
+      return (0.995 / maxL1).toFloat()
+    }
 
     private fun buildPolyphaseCoefficients(): Array<FloatArray> {
       val totalTaps = TAPS_PER_PHASE * 4

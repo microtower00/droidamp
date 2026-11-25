@@ -79,19 +79,27 @@ object EbuR128Analyzer {
 
   fun computeAlbumLoudness(trackResults: List<LoudnessResult>): AlbumLoudnessResult? {
     if (trackResults.isEmpty()) return null
-    val pooledBlocks = ArrayList<Double>()
+    var totalBlocks = 0
     var maxPeak = 0f
     for (result in trackResults) {
       maxPeak = max(maxPeak, result.truePeakLinear)
+      val subCount = result.subBlockEnergies.size
+      if (subCount >= SUB_BLOCKS_PER_GATING_BLOCK) {
+        totalBlocks += subCount - SUB_BLOCKS_PER_GATING_BLOCK + 1
+      }
+    }
+    if (totalBlocks == 0) return null
+    val pooledBlocks = DoubleArray(totalBlocks)
+    var outIdx = 0
+    for (result in trackResults) {
       val subs = result.subBlockEnergies
       if (subs.size < SUB_BLOCKS_PER_GATING_BLOCK) continue
       for (i in 0..(subs.size - SUB_BLOCKS_PER_GATING_BLOCK)) {
-        val blockPower = (subs[i] + subs[i + 1] + subs[i + 2] + subs[i + 3]) / SUB_BLOCKS_PER_GATING_BLOCK
-        pooledBlocks.add(blockPower)
+        pooledBlocks[outIdx++] =
+          (subs[i] + subs[i + 1] + subs[i + 2] + subs[i + 3]) / SUB_BLOCKS_PER_GATING_BLOCK
       }
     }
-    if (pooledBlocks.isEmpty()) return null
-    val lufs = computeGatedLufsFromBlocks(pooledBlocks) ?: return null
+    val lufs = computeGatedLufsFromBlocks(pooledBlocks, outIdx) ?: return null
     return AlbumLoudnessResult(
       integratedLufs = lufs,
       albumGainDb = (REPLAYGAIN_2_TARGET_LUFS - lufs).toFloat(),
@@ -99,13 +107,17 @@ object EbuR128Analyzer {
     )
   }
 
-  internal fun computeGatedLufsFromBlocks(blockPowers: List<Double>): Double? {
-    if (blockPowers.isEmpty()) return null
+  internal fun computeGatedLufsFromBlocks(
+    blockPowers: DoubleArray,
+    count: Int = blockPowers.size,
+  ): Double? {
+    if (count <= 0) return null
     val absThresholdPower = 10.0.pow((ABSOLUTE_GATE_LUFS - BS1770_CHANNEL_OFFSET_LUFS) / 10.0)
 
     var firstSum = 0.0
     var firstCount = 0
-    for (power in blockPowers) {
+    for (i in 0 until count) {
+      val power = blockPowers[i]
       if (power > absThresholdPower) {
         firstSum += power
         firstCount++
@@ -119,7 +131,8 @@ object EbuR128Analyzer {
 
     var secondSum = 0.0
     var secondCount = 0
-    for (power in blockPowers) {
+    for (i in 0 until count) {
+      val power = blockPowers[i]
       if (power > absThresholdPower && power > relThresholdPower) {
         secondSum += power
         secondCount++
@@ -166,15 +179,35 @@ class EbuR128Session(
   private val hopFrames = (sampleRateHz * EbuR128Analyzer.HOP_DURATION_SEC).roundToInt().coerceAtLeast(1)
   private var hopAccumEnergy = 0.0
   private var hopFramePos = 0
-  private val subBlockEnergies = ArrayList<Double>(4096)
+  private var subBlockEnergies = DoubleArray(4096)
+  private var subBlockCount = 0
+  private var pcm16FloatScratch = FloatArray(0)
 
   private val truePeakDetector = TruePeakDetector()
   private var totalFrames = 0L
+
+  private fun appendSubBlockEnergy(energy: Double) {
+    if (subBlockCount >= subBlockEnergies.size) {
+      subBlockEnergies = subBlockEnergies.copyOf(subBlockEnergies.size * 2)
+    }
+    subBlockEnergies[subBlockCount++] = energy
+  }
 
   fun processPcmFloat(samples: FloatArray, frameCount: Int) {
     val maxFrames = minOf(frameCount, samples.size / channelCount)
     if (maxFrames <= 0) return
     truePeakDetector.processInterleavedFloatArray(samples, maxFrames, channelCount)
+    val s1b0 = kStage1.b0
+    val s1b1 = kStage1.b1
+    val s1b2 = kStage1.b2
+    val s1a1 = kStage1.a1
+    val s1a2 = kStage1.a2
+    val s2b0 = kStage2.b0
+    val s2b1 = kStage2.b1
+    val s2b2 = kStage2.b2
+    val s2a1 = kStage2.a1
+    val s2a2 = kStage2.a2
+
     for (f in 0 until maxFrames) {
       val base = f * channelCount
       var weightedSquareSum = 0.0
@@ -184,13 +217,13 @@ class EbuR128Session(
         if (weight <= 0.0) continue
 
         val x = raw.toDouble()
-        val y1 = kStage1.b0 * x + s1Z1[ch]
-        s1Z1[ch] = kStage1.b1 * x - kStage1.a1 * y1 + s1Z2[ch]
-        s1Z2[ch] = kStage1.b2 * x - kStage1.a2 * y1
+        val y1 = s1b0 * x + s1Z1[ch]
+        s1Z1[ch] = s1b1 * x - s1a1 * y1 + s1Z2[ch]
+        s1Z2[ch] = s1b2 * x - s1a2 * y1
 
-        val y2 = kStage2.b0 * y1 + s2Z1[ch]
-        s2Z1[ch] = kStage2.b1 * y1 - kStage2.a1 * y2 + s2Z2[ch]
-        s2Z2[ch] = kStage2.b2 * y1 - kStage2.a2 * y2
+        val y2 = s2b0 * y1 + s2Z1[ch]
+        s2Z1[ch] = s2b1 * y1 - s2a1 * y2 + s2Z2[ch]
+        s2Z2[ch] = s2b2 * y1 - s2a2 * y2
 
         weightedSquareSum += weight * y2 * y2
       }
@@ -198,7 +231,7 @@ class EbuR128Session(
       hopFramePos++
       totalFrames++
       if (hopFramePos >= hopFrames) {
-        subBlockEnergies.add(hopAccumEnergy / hopFramePos)
+        appendSubBlockEnergy(hopAccumEnergy / hopFramePos)
         hopAccumEnergy = 0.0
         hopFramePos = 0
       }
@@ -208,39 +241,47 @@ class EbuR128Session(
   fun processPcm16(samples: ShortArray, frameCount: Int) {
     val maxFrames = minOf(frameCount, samples.size / channelCount)
     if (maxFrames <= 0) return
-    val floatScratch = FloatArray(maxFrames * channelCount)
-    for (i in 0 until maxFrames * channelCount) {
-      floatScratch[i] = samples[i] * INV_PCM16
+    val needed = maxFrames * channelCount
+    if (pcm16FloatScratch.size < needed) {
+      pcm16FloatScratch = FloatArray(needed)
     }
-    processPcmFloat(floatScratch, maxFrames)
+    val scratch = pcm16FloatScratch
+    for (i in 0 until needed) {
+      scratch[i] = samples[i] * INV_PCM16
+    }
+    processPcmFloat(scratch, maxFrames)
   }
 
   fun finish(): EbuR128Analyzer.LoudnessResult? {
     if (totalFrames <= 0L) return null
 
     // Handle tracks shorter than one 400 ms gating block by falling back to whole-track mean energy.
-    if (subBlockEnergies.isEmpty() && hopFramePos > 0) {
-      subBlockEnergies.add(hopAccumEnergy / hopFramePos)
+    if (subBlockCount == 0 && hopFramePos > 0) {
+      appendSubBlockEnergy(hopAccumEnergy / hopFramePos)
       hopAccumEnergy = 0.0
       hopFramePos = 0
-    } else if (subBlockEnergies.size < EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK && hopFramePos > hopFrames / 2) {
-      subBlockEnergies.add(hopAccumEnergy / hopFramePos)
+    } else if (subBlockCount < EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK && hopFramePos > hopFrames / 2) {
+      appendSubBlockEnergy(hopAccumEnergy / hopFramePos)
       hopAccumEnergy = 0.0
       hopFramePos = 0
     }
 
-    val subArray = DoubleArray(subBlockEnergies.size) { subBlockEnergies[it] }
-    val blockPowers = ArrayList<Double>()
+    val subArray = subBlockEnergies.copyOf(subBlockCount)
+    val blockPowers: DoubleArray
     if (subArray.size >= EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK) {
-      for (i in 0..(subArray.size - EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK)) {
-        val power = (subArray[i] + subArray[i + 1] + subArray[i + 2] + subArray[i + 3]) /
-          EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK
-        blockPowers.add(power)
+      val blockCount = subArray.size - EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK + 1
+      blockPowers = DoubleArray(blockCount)
+      for (i in 0 until blockCount) {
+        blockPowers[i] =
+          (subArray[i] + subArray[i + 1] + subArray[i + 2] + subArray[i + 3]) /
+            EbuR128Analyzer.SUB_BLOCKS_PER_GATING_BLOCK
       }
     } else if (subArray.isNotEmpty()) {
       var sum = 0.0
       for (p in subArray) sum += p
-      blockPowers.add(sum / subArray.size)
+      blockPowers = doubleArrayOf(sum / subArray.size)
+    } else {
+      return null
     }
 
     val integratedLufs = EbuR128Analyzer.computeGatedLufsFromBlocks(blockPowers) ?: return null

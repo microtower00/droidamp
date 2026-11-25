@@ -44,7 +44,6 @@ class SoftKneeLimiterProcessor : BaseAudioProcessor() {
   private var filledDelayFrames: Int = 0
 
   // Fixed-capacity monotone sliding-window maximum deque over lookahead frames (0 allocations).
-  private var peakWindowRing: FloatArray = FloatArray(0)
   private var dequeFrameIndices: LongArray = LongArray(0)
   private var dequeValues: FloatArray = FloatArray(0)
   private var dequeHead: Int = 0
@@ -76,7 +75,6 @@ class SoftKneeLimiterProcessor : BaseAudioProcessor() {
     val ch = inputAudioFormat.channelCount
     delayFrames = ((sr * LOOKAHEAD_MS) / 1000.0).roundToInt().coerceAtLeast(1)
     delayBuffer = FloatArray(delayFrames * ch)
-    peakWindowRing = FloatArray(delayFrames)
     dequeFrameIndices = LongArray(delayFrames + 2)
     dequeValues = FloatArray(delayFrames + 2)
     releaseCoeff = exp(-1.0 / ((RELEASE_MS / 1000.0) * sr.toDouble())).toFloat()
@@ -242,7 +240,6 @@ class SoftKneeLimiterProcessor : BaseAudioProcessor() {
 
   private fun resetStateOnly() {
     delayBuffer.fill(0f)
-    peakWindowRing.fill(0f)
     writeFrameCursor = 0
     filledDelayFrames = 0
     dequeHead = 0
@@ -255,7 +252,6 @@ class SoftKneeLimiterProcessor : BaseAudioProcessor() {
 
   private fun resetInternalBuffers() {
     delayBuffer = FloatArray(0)
-    peakWindowRing = FloatArray(0)
     dequeFrameIndices = LongArray(0)
     dequeValues = FloatArray(0)
     delayFrames = 0

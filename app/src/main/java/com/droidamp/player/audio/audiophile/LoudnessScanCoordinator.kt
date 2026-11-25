@@ -151,6 +151,7 @@ class LoudnessScanCoordinator(
   ) {
     var completed = 0
     var failed = 0
+    var unsavedCount = 0
     val albumBuckets = LinkedHashMap<String, MutableList<Pair<AudioTrack, EbuR128Analyzer.LoudnessResult>>>()
 
     try {
@@ -177,7 +178,12 @@ class LoudnessScanCoordinator(
                 trackPeak = result.truePeakLinear,
                 integratedLufs = result.integratedLufs,
               )
-            cache.put(entry)
+            cache.putDeferred(entry)
+            unsavedCount++
+            if (unsavedCount >= FLUSH_BATCH_SIZE) {
+              cache.flush()
+              unsavedCount = 0
+            }
             _trackCachedEvents.tryEmit(entry)
 
             if (computeAlbumGain) {
@@ -213,10 +219,12 @@ class LoudnessScanCoordinator(
           }
         }
         cache.putAll(albumEntries)
+        unsavedCount = 0
       }
     } catch (c: CancellationException) {
       throw c
     } finally {
+      cache.flush()
       emitIdle()
     }
   }
@@ -265,5 +273,9 @@ class LoudnessScanCoordinator(
         failedCount = 0,
         cachedTrackCount = cache.cachedCount.value,
       )
+  }
+
+  companion object {
+    const val FLUSH_BATCH_SIZE = 16
   }
 }

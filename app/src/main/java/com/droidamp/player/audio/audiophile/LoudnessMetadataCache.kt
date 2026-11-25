@@ -35,6 +35,7 @@ class LoudnessMetadataCache(
 ) {
   private val lock = Any()
   private var loaded = false
+  private var dirty = false
   private val entriesByUri = LinkedHashMap<String, CachedLoudnessEntry>()
 
   private val _cachedCount = MutableStateFlow(0)
@@ -76,7 +77,26 @@ class LoudnessMetadataCache(
       ensureLoadedLocked()
       entriesByUri[entry.uriString] = entry
       persistLocked()
+      dirty = false
       _cachedCount.value = entriesByUri.size
+    }
+  }
+
+  fun putDeferred(entry: CachedLoudnessEntry) {
+    synchronized(lock) {
+      ensureLoadedLocked()
+      entriesByUri[entry.uriString] = entry
+      dirty = true
+      _cachedCount.value = entriesByUri.size
+    }
+  }
+
+  fun flush() {
+    synchronized(lock) {
+      if (!dirty) return
+      ensureLoadedLocked()
+      persistLocked()
+      dirty = false
     }
   }
 
@@ -88,6 +108,7 @@ class LoudnessMetadataCache(
         entriesByUri[entry.uriString] = entry
       }
       persistLocked()
+      dirty = false
       _cachedCount.value = entriesByUri.size
     }
   }
@@ -96,6 +117,7 @@ class LoudnessMetadataCache(
     synchronized(lock) {
       entriesByUri.clear()
       loaded = true
+      dirty = false
       storage.delete(CACHE_KEY)
       _cachedCount.value = 0
     }
@@ -106,28 +128,32 @@ class LoudnessMetadataCache(
   }
 
   private fun persistLocked() {
-    val content = buildString {
+    val content = buildString(entriesByUri.size * 96) {
       entriesByUri.values.forEach { entry ->
-        append(encodeLine(entry))
+        appendEncodedLine(this, entry)
         append('\n')
       }
     }
     storage.writeText(CACHE_KEY, content)
   }
 
-  private fun encodeLine(entry: CachedLoudnessEntry): String {
-    val safeUri = sanitizeField(entry.uriString)
-    val albumGain = entry.albumGainDb?.let { String.format(Locale.US, "%.3f", it) }.orEmpty()
-    val albumPeak = entry.albumPeak?.let { String.format(Locale.US, "%.6f", it) }.orEmpty()
-    return listOf(
-      safeUri,
-      entry.durationMs.toString(),
-      String.format(Locale.US, "%.3f", entry.trackGainDb),
-      String.format(Locale.US, "%.6f", entry.trackPeak),
-      albumGain,
-      albumPeak,
-      String.format(Locale.US, "%.3f", entry.integratedLufs),
-    ).joinToString("\t")
+  private fun appendEncodedLine(
+    sb: StringBuilder,
+    entry: CachedLoudnessEntry,
+  ) {
+    sb.append(sanitizeField(entry.uriString))
+    sb.append('\t')
+    sb.append(entry.durationMs)
+    sb.append('\t')
+    sb.append(String.format(Locale.US, "%.3f", entry.trackGainDb))
+    sb.append('\t')
+    sb.append(String.format(Locale.US, "%.6f", entry.trackPeak))
+    sb.append('\t')
+    entry.albumGainDb?.let { sb.append(String.format(Locale.US, "%.3f", it)) }
+    sb.append('\t')
+    entry.albumPeak?.let { sb.append(String.format(Locale.US, "%.6f", it)) }
+    sb.append('\t')
+    sb.append(String.format(Locale.US, "%.3f", entry.integratedLufs))
   }
 
   private fun decodeLine(line: String): CachedLoudnessEntry? {

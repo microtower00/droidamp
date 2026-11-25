@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import com.droidamp.player.domain.model.AudioTrack
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
@@ -42,6 +43,8 @@ class AndroidMediaCodecLoudnessScanner(
 
       val extractor = MediaExtractor()
       var codec: MediaCodec? = null
+      val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+      runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
       try {
         extractor.setDataSource(context, uri, null)
         val audioIndex = findAudioTrackIndex(extractor)
@@ -72,6 +75,7 @@ class AndroidMediaCodecLoudnessScanner(
         var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
         var session: EbuR128Session? = null
 
+        val scratch = FloatScratchBuffer()
         val bufferInfo = MediaCodec.BufferInfo()
         var inputEos = false
         var outputEos = false
@@ -120,7 +124,7 @@ class AndroidMediaCodecLoudnessScanner(
                 outBuffer.position(bufferInfo.offset)
                 outBuffer.limit(bufferInfo.offset + bufferInfo.size)
                 outBuffer.order(ByteOrder.LITTLE_ENDIAN)
-                feedBufferToSession(activeSession, outBuffer, channelCount, pcmEncoding)
+                feedBufferToSession(activeSession, outBuffer, channelCount, pcmEncoding, scratch)
               }
               codec.releaseOutputBuffer(outIdx, false)
               if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -137,6 +141,9 @@ class AndroidMediaCodecLoudnessScanner(
         if (t is kotlinx.coroutines.CancellationException) throw t
         LoudnessScanOutcome.Failed(t.message ?: t.javaClass.simpleName)
       } finally {
+        if (prevPriority != null) {
+          runCatching { Process.setThreadPriority(prevPriority) }
+        }
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         runCatching { extractor.release() }
@@ -157,6 +164,7 @@ class AndroidMediaCodecLoudnessScanner(
     buffer: java.nio.ByteBuffer,
     channelCount: Int,
     pcmEncoding: Int,
+    scratch: FloatScratchBuffer,
   ) {
     val remaining = buffer.remaining()
     if (remaining <= 0 || channelCount <= 0) return
@@ -166,16 +174,18 @@ class AndroidMediaCodecLoudnessScanner(
         val sampleCount = remaining / Float.SIZE_BYTES
         val frameCount = sampleCount / channelCount
         if (frameCount <= 0) return
-        val floats = FloatArray(frameCount * channelCount)
-        for (i in floats.indices) floats[i] = buffer.getFloat()
+        val totalSamples = frameCount * channelCount
+        val floats = scratch.ensureCapacity(totalSamples)
+        for (i in 0 until totalSamples) floats[i] = buffer.getFloat()
         session.processPcmFloat(floats, frameCount)
       }
       ENCODING_PCM_24BIT_PACKED -> {
         val sampleCount = remaining / 3
         val frameCount = sampleCount / channelCount
         if (frameCount <= 0) return
-        val floats = FloatArray(frameCount * channelCount)
-        for (i in floats.indices) {
+        val totalSamples = frameCount * channelCount
+        val floats = scratch.ensureCapacity(totalSamples)
+        for (i in 0 until totalSamples) {
           val b0 = buffer.get().toInt() and 0xFF
           val b1 = buffer.get().toInt() and 0xFF
           val b2 = buffer.get().toInt()
@@ -188,8 +198,9 @@ class AndroidMediaCodecLoudnessScanner(
         val sampleCount = remaining / Int.SIZE_BYTES
         val frameCount = sampleCount / channelCount
         if (frameCount <= 0) return
-        val floats = FloatArray(frameCount * channelCount)
-        for (i in floats.indices) {
+        val totalSamples = frameCount * channelCount
+        val floats = scratch.ensureCapacity(totalSamples)
+        for (i in 0 until totalSamples) {
           floats[i] = (buffer.getInt().toDouble() * INV_PCM32).toFloat()
         }
         session.processPcmFloat(floats, frameCount)
@@ -198,10 +209,23 @@ class AndroidMediaCodecLoudnessScanner(
         val sampleCount = remaining / Short.SIZE_BYTES
         val frameCount = sampleCount / channelCount
         if (frameCount <= 0) return
-        val shorts = ShortArray(frameCount * channelCount)
-        for (i in shorts.indices) shorts[i] = buffer.getShort()
-        session.processPcm16(shorts, frameCount)
+        val totalSamples = frameCount * channelCount
+        val floats = scratch.ensureCapacity(totalSamples)
+        for (i in 0 until totalSamples) floats[i] = buffer.getShort() * INV_PCM16
+        session.processPcmFloat(floats, frameCount)
       }
+    }
+  }
+
+  private class FloatScratchBuffer {
+    var array: FloatArray = FloatArray(0)
+      private set
+
+    fun ensureCapacity(required: Int): FloatArray {
+      if (array.size < required) {
+        array = FloatArray(required)
+      }
+      return array
     }
   }
 
@@ -209,6 +233,7 @@ class AndroidMediaCodecLoudnessScanner(
     private const val DEQUEUE_TIMEOUT_US = 10_000L
     private const val ENCODING_PCM_24BIT_PACKED = 21
     private const val ENCODING_PCM_32BIT = 22
+    private const val INV_PCM16 = 1f / 32768f
     private const val INV_PCM24 = 1f / 8_388_608f
     private const val INV_PCM32 = 1.0 / 2_147_483_648.0
   }
