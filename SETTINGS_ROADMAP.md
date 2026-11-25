@@ -65,3 +65,14 @@
 - **2-Finger Horizontal Swipe over Main/EQ Decks**: Swipe right (`→`) = Next (`FWD`); Swipe left (`←`) = Previous (`BWD`).
 - **2-Finger Double-Tap over Main/EQ Decks**: Toggle `Play / Pause`.
 - **Multi-Touch Disambiguation & Kinetic Feedback**: `PointerEventPass.Initial` tracker (`DeckMultiTouchGesture.kt`) cleanly cancels/rolls back incipient 1-finger `VOL`/`BAL`/Seekbar/EQ touches, triggers resisted chassis nudge + VFD edge charge bars + virtual button echo + `VfdStatusGlyph` pop + haptics, and is switchable under `CONTROLS → 2-Finger Deck Gestures`.
+
+---
+
+## 6. Audiophile & DSP Engine *(Implemented on `feat/audiophile-engine`)*
+
+| Feature | Location | Default | Notes |
+| :--- | :--- | :--- | :--- |
+| **ReplayGain Precision & Scanner** | `Settings → Audio & Playback → ReplayGain` | Untagged `-4.0 dB`, Clip Guard `ON`, Smart Queue Scan `ON` | Revealed cleanly inside ReplayGain's conditional slot: untagged track preamp, peak-clip guard, background EBU R128 Smart Queue Pre-Scan (`-18.0 LUFS`), and On-Demand non-destructive Library Scan. |
+| **Audiophile & DSP** | `Settings → Audiophile & DSP` | 32-bit Float Bus `ON`, Limiter `OFF` `[OG]`, Auto TPDF `ON` | Controls Soft-Knee Lookahead Limiter, Output Dither (`Off [OG]` / `Auto TPDF` / `Shaped`), Loudness-Matched A/B True Bypass, BS2B Headphone Crossfeed, and Android 14+ USB DAC mode (`Native DSP` default vs. `Bit-Perfect USB` with ear-safety confirmation). |
+| **Parametric EQ & Auto-Profiles** | `Settings → Audiophile & DSP → 24-Band PEQ` | `OFF` | Dedicated analytical VFD response curve (`20 Hz–20 kHz`), stackable 24-band biquad editor, Auto Headroom calculation, AutoEQ `.txt` import, and zero-permission per-device binding (`AudioDeviceCallback`). |
+| **Signal Path Inspector** | Deck tap on `[KBPS] KBPS [KHZ] KHZ` | Always available | Retro VFD popup displaying live 3-hop telemetry (Source → DSP Engine → Output Sink) and instant loudness-matched A/B True Bypass toggle without adding clutter to `MainDeckPanel`. |

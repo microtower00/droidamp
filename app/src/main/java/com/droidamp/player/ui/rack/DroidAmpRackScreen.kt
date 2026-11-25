@@ -128,6 +128,12 @@ fun DroidAmpRackScreen(
   val playbackRecoveryNotice by viewModel.playbackRecoveryNotice.collectAsStateWithLifecycle()
   val userEqPresets by viewModel.userEqPresets.collectAsStateWithLifecycle()
   val userAutoEqRules by viewModel.userAutoEqRules.collectAsStateWithLifecycle()
+  val peqProfiles by viewModel.peqProfiles.collectAsStateWithLifecycle()
+  val parametricEqState by viewModel.parametricEqState.collectAsStateWithLifecycle()
+  val deviceAudioBindings by viewModel.deviceAudioBindings.collectAsStateWithLifecycle()
+  val activeOutputDevice by viewModel.activeOutputDevice.collectAsStateWithLifecycle()
+  val usbDacRouteStatus by viewModel.usbDacRouteStatus.collectAsStateWithLifecycle()
+  val loudnessScanProgress by viewModel.loudnessScanProgress.collectAsStateWithLifecycle()
   val signalPathSnapshot by viewModel.signalPathSnapshot.collectAsStateWithLifecycle()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -430,6 +436,38 @@ fun DroidAmpRackScreen(
       onConfirmQ2Import = viewModel::confirmQ2Migration,
       onDismissMigrationDialog = viewModel::dismissMigrationDialog,
       onResetAllSettings = viewModel::resetAllSettingsToDefaults,
+      peqProfiles = peqProfiles,
+      parametricEqState = parametricEqState,
+      deviceAudioBindings = deviceAudioBindings,
+      activeOutputDevice = activeOutputDevice,
+      usbDacRouteStatus = usbDacRouteStatus,
+      loudnessScanProgress = loudnessScanProgress,
+      onSetReplayGainUntaggedPreampDb = viewModel::setReplayGainUntaggedPreampDb,
+      onSetReplayGainPreventClipping = viewModel::setReplayGainPreventClipping,
+      onSetSmartQueueLoudnessScanEnabled = viewModel::setSmartQueueLoudnessScanEnabled,
+      onStartLibraryLoudnessScan = viewModel::startLibraryLoudnessScan,
+      onCancelLibraryLoudnessScan = viewModel::cancelLibraryLoudnessScan,
+      onClearLoudnessCache = viewModel::clearLoudnessCache,
+      onSetLimiterEnabled = viewModel::setLimiterEnabled,
+      onSetOutputDitherMode = viewModel::setOutputDitherMode,
+      onSetAbTrueBypassEnabled = viewModel::setAbTrueBypassEnabled,
+      onSetAbBypassLoudnessMatched = viewModel::setAbBypassLoudnessMatched,
+      onSetBs2bPreset = viewModel::setBs2bPreset,
+      onSetBs2bCustomParameters = viewModel::setBs2bCustomParameters,
+      onSetBs2bHeadphonesOnly = viewModel::setBs2bHeadphonesOnly,
+      onSetUsbDacOutputMode = viewModel::setUsbDacOutputMode,
+      onSetPeqEnabled = viewModel::setPeqEnabled,
+      onSetPeqPreampDb = viewModel::setPeqPreampDb,
+      onApplyAutoHeadroomToPeq = viewModel::applyAutoHeadroomToPeq,
+      onUpdatePeqBands = viewModel::updatePeqBands,
+      onApplyPeqProfile = viewModel::applyPeqProfile,
+      onDeletePeqProfile = viewModel::deletePeqProfile,
+      onImportAutoEqTxtClick = {
+        pendingImportSlot = ImportSlot.AUTO_EQ_TXT
+        importDocLauncher?.launch(arrayOf("text/*", "*/*"))
+      },
+      onBindCurrentDevice = { viewModel.bindCurrentDeviceToCurrentSetup() },
+      onDeleteDeviceBinding = viewModel::deleteDeviceBinding,
     )
   }
 
@@ -999,6 +1037,7 @@ fun DroidAmpRackScreen(
           abBypassLoudnessMatched = dspSettings.abBypassLoudnessMatched,
           onToggleAbBypass = viewModel::setAbTrueBypassEnabled,
           onToggleAbLoudnessMatch = viewModel::setAbBypassLoudnessMatched,
+          onOpenAudiophileSettings = viewModel::openAudiophileSettings,
           onDismiss = { showSignalPathInspector = false },
         )
       }

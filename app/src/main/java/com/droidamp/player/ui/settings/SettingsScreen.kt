@@ -25,6 +25,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.audio.audiophile.LoudnessScanProgress
+import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
+import com.droidamp.player.audio.service.AudioOutputDeviceInfo
+import com.droidamp.player.domain.model.Bs2bPreset
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.LibraryScanState
 import com.droidamp.player.domain.model.ManagedSafFolder
@@ -41,6 +47,7 @@ import com.droidamp.player.storage.VolumeKeyMode
 import com.droidamp.player.ui.components.BeveledButton
 import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.SliderTrackStyle
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class SettingsRoute {
@@ -48,6 +55,8 @@ enum class SettingsRoute {
   SKINS,
   MANAGE_FOLDERS,
   EQ_PRESETS,
+  AUDIOPHILE_DSP,
+  PARAMETRIC_EQ,
   WINAMP_MIGRATION,
   ABOUT,
 }
@@ -76,6 +85,16 @@ fun SettingsScreen(
   showBackButton: Boolean = true,
   userPresetCount: Int = 0,
   autoEqRuleCount: Int = 0,
+  loudnessScanProgress: LoudnessScanProgress = LoudnessScanProgress(),
+  parametricEqState: ParametricEqState = ParametricEqState(),
+  activeOutputDevice: AudioOutputDeviceInfo = AudioOutputDeviceInfo.PHONE_SPEAKER,
+  usbDacRouteStatus: UsbDacRouteStatus = UsbDacRouteStatus(),
+  onSetReplayGainUntaggedPreampDb: (Float) -> Unit = {},
+  onSetReplayGainPreventClipping: (Boolean) -> Unit = {},
+  onSetSmartQueueLoudnessScanEnabled: (Boolean) -> Unit = {},
+  onStartLibraryLoudnessScan: () -> Unit = {},
+  onCancelLibraryLoudnessScan: () -> Unit = {},
+  onClearLoudnessCache: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
 
@@ -328,6 +347,100 @@ fun SettingsScreen(
               onSetReplayGainPreampDb(snappedHalf)
             },
           )
+
+          val untaggedClamped =
+            dspSettings.replayGainUntaggedPreampDb.coerceIn(
+              DspSettings.MIN_UNTAGGED_PREAMP_DB,
+              DspSettings.MAX_UNTAGGED_PREAMP_DB,
+            )
+          val untaggedNorm =
+            ((untaggedClamped - DspSettings.MIN_UNTAGGED_PREAMP_DB) /
+              (DspSettings.MAX_UNTAGGED_PREAMP_DB - DspSettings.MIN_UNTAGGED_PREAMP_DB)).coerceIn(0f, 1f)
+          SettingsSliderRow(
+            title = "Untagged Track Preamp",
+            valueLabel = String.format(Locale.US, "%+.1f dB", untaggedClamped),
+            value0To1 = untaggedNorm,
+            trackStyle = SliderTrackStyle.INTENSITY_RAMP,
+            stepCount = 24,
+            hapticOnDetent = true,
+            onDoubleTap = { onSetReplayGainUntaggedPreampDb(DspSettings.DEFAULT_UNTAGGED_PREAMP_DB) },
+            onValueChange = { frac ->
+              val raw = DspSettings.MIN_UNTAGGED_PREAMP_DB + frac * (DspSettings.MAX_UNTAGGED_PREAMP_DB - DspSettings.MIN_UNTAGGED_PREAMP_DB)
+              val snappedHalf = ((raw * 2f).roundToInt() / 2f).coerceIn(DspSettings.MIN_UNTAGGED_PREAMP_DB, DspSettings.MAX_UNTAGGED_PREAMP_DB)
+              onSetReplayGainUntaggedPreampDb(snappedHalf)
+            },
+          )
+
+          SettingsToggleRow(
+            title = "Prevent Clipping",
+            subtitle = "Caps positive ReplayGain boost below peak sample tags.",
+            checked = dspSettings.replayGainPreventClipping,
+            onCheckedChange = onSetReplayGainPreventClipping,
+          )
+
+          if (AudiophileFeatureFlags.ENABLE_EBU_R128_SCANNER) {
+            SettingsToggleRow(
+              title = "Smart Queue Pre-Scan",
+              subtitle = "Automatically analyzes uncached upcoming queue tracks (-18 LUFS) before playback.",
+              checked = dspSettings.smartQueueLoudnessScanEnabled,
+              onCheckedChange = onSetSmartQueueLoudnessScanEnabled,
+            )
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text =
+                    if (loudnessScanProgress.isScanning) {
+                      "SCANNING (${loudnessScanProgress.completedCount}/${loudnessScanProgress.totalCount})"
+                    } else {
+                      "LIBRARY LOUDNESS SCANNER"
+                    },
+                  style = skin.typography.microLabel,
+                  color = skin.chassis.labelText,
+                )
+                Text(
+                  text =
+                    if (loudnessScanProgress.isScanning) {
+                      loudnessScanProgress.currentTrackTitle.ifBlank { "Analyzing..." }
+                    } else {
+                      "${loudnessScanProgress.cachedTrackCount} tracks cached · non-destructive"
+                    },
+                  style = skin.typography.microLabel,
+                  color = skin.vfd.phosphorDim,
+                  maxLines = 1,
+                )
+              }
+              if (loudnessScanProgress.isScanning) {
+                BeveledButton(
+                  label = "CANCEL",
+                  onClick = onCancelLibraryLoudnessScan,
+                  modifier = Modifier.height(26.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                )
+              } else {
+                if (loudnessScanProgress.cachedTrackCount > 0) {
+                  BeveledButton(
+                    label = "CLEAR",
+                    onClick = onClearLoudnessCache,
+                    modifier = Modifier.height(26.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                  )
+                }
+                BeveledButton(
+                  label = "SCAN LIBRARY",
+                  onClick = onStartLibraryLoudnessScan,
+                  modifier = Modifier.height(26.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                )
+              }
+            }
+          }
         }
 
         SettingsDivider()
@@ -351,6 +464,34 @@ fun SettingsScreen(
           valueSummary = "$presetLabel · $rulesLabel",
           onClick = { onNavigate(SettingsRoute.EQ_PRESETS) },
         )
+
+        if (AudiophileFeatureFlags.ENABLE_FLOAT_PIPELINE ||
+          AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ ||
+          AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED ||
+          AudiophileFeatureFlags.ENABLE_USB_BIT_PERFECT ||
+          AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER
+        ) {
+          SettingsDivider()
+          val audiophileParts = buildList {
+            if (dspSettings.abTrueBypassEnabled) add("A/B Bypass")
+            if (dspSettings.limiterEnabled && AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER) add("Limiter")
+            if (parametricEqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) add("PEQ")
+            if (dspSettings.bs2bPreset != Bs2bPreset.OFF && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
+              add("BS2B ${dspSettings.bs2bPreset.displayName}")
+            }
+            if (usbDacRouteStatus.isUsbDacConnected) {
+              add("DAC ${usbDacRouteStatus.activeMode.name}")
+            } else {
+              add(activeOutputDevice.displayName)
+            }
+          }
+          SettingsNavRow(
+            title = "Audiophile & DSP",
+            valueSummary = audiophileParts.joinToString(" · "),
+            badgeText = if (usbDacRouteStatus.isBitPerfectActive) "BIT-PERFECT" else null,
+            onClick = { onNavigate(SettingsRoute.AUDIOPHILE_DSP) },
+          )
+        }
 
         SettingsDivider()
         SettingsSegmentedRow(

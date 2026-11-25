@@ -689,20 +689,37 @@ class DroidAmpViewModel(
     }
   }
 
+  fun openAudiophileSettings() {
+    _uiState.update {
+      it.copy(
+        isSheetExpanded = true,
+        isSettingsOpen = true,
+        settingsRoute = SettingsRoute.AUDIOPHILE_DSP,
+        activeMicroMenu = PlaylistMicroMenu.NONE,
+      )
+    }
+  }
+
   fun navigateSettings(route: SettingsRoute) {
     _uiState.update { it.copy(settingsRoute = route) }
   }
 
   fun navigateBackInSettings() {
     val state = _uiState.value
-    if (state.settingsRoute != SettingsRoute.MAIN) {
-      _uiState.update { it.copy(settingsRoute = SettingsRoute.MAIN) }
-    } else {
-      _uiState.update {
-        it.copy(
-          isSettingsOpen = false,
-          settingsRoute = SettingsRoute.MAIN,
-        )
+    when {
+      state.settingsRoute == SettingsRoute.PARAMETRIC_EQ -> {
+        _uiState.update { it.copy(settingsRoute = SettingsRoute.AUDIOPHILE_DSP) }
+      }
+      state.settingsRoute != SettingsRoute.MAIN -> {
+        _uiState.update { it.copy(settingsRoute = SettingsRoute.MAIN) }
+      }
+      else -> {
+        _uiState.update {
+          it.copy(
+            isSettingsOpen = false,
+            settingsRoute = SettingsRoute.MAIN,
+          )
+        }
       }
     }
   }
