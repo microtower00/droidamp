@@ -354,6 +354,7 @@ class AndroidSkinRepository internal constructor(
       DetectedWinampFormat.EqLibraryQ1,
       DetectedWinampFormat.AutoEqQ2,
       DetectedWinampFormat.WinampIni,
+      DetectedWinampFormat.AutoEqTxt,
       DetectedWinampFormat.PlaylistM3u,
       DetectedWinampFormat.PlaylistPls,
       -> {

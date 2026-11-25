@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.audio.audiophile.ParametricEqState
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.domain.contract.AudioEngineController
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
@@ -97,6 +98,7 @@ interface AudioEngineGateway {
   fun setShuffleEnabled(enabled: Boolean)
   fun applyDspSettings(settings: DspSettings)
   fun applyEqualizerState(state: EqualizerState)
+  fun applyParametricEqState(state: ParametricEqState) {}
   fun applyVolume(volume0To255: Int)
   fun applyBalance(balanceMinus127To127: Int)
   fun applyReplayGainMetadata(metadata: ReplayGainMetadata)
@@ -145,6 +147,9 @@ class Media3AudioEngineController(
   private val _playbackRecoveryNotice = MutableStateFlow<PlaybackRecoveryNotice?>(null)
   override val playbackRecoveryNotice: StateFlow<PlaybackRecoveryNotice?> =
     _playbackRecoveryNotice.asStateFlow()
+
+  override val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> =
+    systemAudioBridge.activeOutputDevice
 
   private val explicitReplayGainByTrackId = LinkedHashMap<String, ReplayGainMetadata>()
   private var parsedReplayGainForCurrentTrack: ReplayGainMetadata = ReplayGainMetadata.EMPTY
@@ -1216,6 +1221,10 @@ class Media3AudioEngineController(
     persistAsync { preferencesStore.saveDspSettings(sanitized) }
   }
 
+  override fun setParametricEqState(state: ParametricEqState) {
+    gateway.applyParametricEqState(state.sanitized())
+  }
+
   override fun setReplayGainMetadata(
     trackId: String,
     trackGainDb: Float?,
@@ -1668,6 +1677,7 @@ internal class ServiceBindingAudioEngineGateway(
   // Cached latest state for pre-bind calls
   private var pendingDspSettings: DspSettings? = null
   private var pendingEqState: EqualizerState? = null
+  private var pendingPeqState: ParametricEqState? = null
   private var pendingVolume: Int? = null
   private var pendingBalance: Int? = null
   private var pendingRepeatMode: RepeatMode? = null
@@ -1731,6 +1741,7 @@ internal class ServiceBindingAudioEngineGateway(
   private fun flushPendingStateTo(gateway: AudioEngineGateway) {
     pendingDspSettings?.let(gateway::applyDspSettings)
     pendingEqState?.let(gateway::applyEqualizerState)
+    pendingPeqState?.let(gateway::applyParametricEqState)
     pendingVolume?.let(gateway::applyVolume)
     pendingBalance?.let(gateway::applyBalance)
     pendingRepeatMode?.let(gateway::setRepeatMode)
@@ -1842,6 +1853,11 @@ internal class ServiceBindingAudioEngineGateway(
   override fun applyEqualizerState(state: EqualizerState) {
     pendingEqState = state
     serviceDelegate?.applyEqualizerState(state)
+  }
+
+  override fun applyParametricEqState(state: ParametricEqState) {
+    pendingPeqState = state
+    serviceDelegate?.applyParametricEqState(state)
   }
 
   override fun applyVolume(volume0To255: Int) {

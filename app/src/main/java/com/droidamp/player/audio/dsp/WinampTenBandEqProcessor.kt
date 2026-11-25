@@ -54,6 +54,14 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
   // Owned exclusively by the audio render thread (or lifecycle methods when pipeline is idle).
   private var z1: DoubleArray = DoubleArray(0)
   private var z2: DoubleArray = DoubleArray(0)
+  private val curB0 = DoubleArray(WinampEqSpec.BAND_COUNT) { 1.0 }
+  private val curB1 = DoubleArray(WinampEqSpec.BAND_COUNT)
+  private val curB2 = DoubleArray(WinampEqSpec.BAND_COUNT)
+  private val curA1 = DoubleArray(WinampEqSpec.BAND_COUNT)
+  private val curA2 = DoubleArray(WinampEqSpec.BAND_COUNT)
+  private var curPreampLinear: Double = 1.0
+  private var lastAppliedSnapshot: EqSnapshot = EqSnapshot.BYPASS
+  private var rampSamplesRemaining: Int = 0
   private var wasBypassed: Boolean = true
 
   fun updateEqualizerState(state: EqualizerState) {
@@ -96,7 +104,9 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
 
     synchronized(coeffLock) {
       configuredSampleRateHz = inputAudioFormat.sampleRate
-      activeSnapshot = buildSnapshot(latestState, inputAudioFormat.sampleRate)
+      val snap = buildSnapshot(latestState, inputAudioFormat.sampleRate)
+      activeSnapshot = snap
+      snapCurrentCoeffsTo(snap)
     }
 
     return inputAudioFormat
@@ -106,12 +116,15 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
     z1.fill(0.0)
     z2.fill(0.0)
     wasBypassed = true
+    snapCurrentCoeffsTo(activeSnapshot)
   }
 
   override fun onReset() {
     z1 = DoubleArray(0)
     z2 = DoubleArray(0)
     wasBypassed = true
+    lastAppliedSnapshot = EqSnapshot.BYPASS
+    rampSamplesRemaining = 0
     synchronized(coeffLock) {
       configuredSampleRateHz = 0
       activeSnapshot = EqSnapshot.BYPASS
@@ -128,6 +141,7 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
 
     if (!snapshot.enabled || snapshot.isUnity) {
       wasBypassed = true
+      snapCurrentCoeffsTo(snapshot)
       copyPassThrough(inputBuffer, remaining, encoding)
       return
     }
@@ -136,6 +150,10 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
       z1.fill(0.0)
       z2.fill(0.0)
       wasBypassed = false
+      snapCurrentCoeffsTo(snapshot)
+    } else if (lastAppliedSnapshot !== snapshot) {
+      lastAppliedSnapshot = snapshot
+      rampSamplesRemaining = ((configuredSampleRateHz * RAMP_MS) / 1000).coerceAtLeast(1)
     }
 
     when (encoding) {
@@ -145,6 +163,7 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
         if (frameCount <= 0) return
         val out = replaceOutputBuffer(frameCount * bytesPerFrame)
         for (frame in 0 until frameCount) {
+          stepRampTowards(snapshot)
           for (ch in 0 until channels) {
             val rawSample = inputBuffer.getShort()
             val normalized = rawSample.toDouble() * INV_PCM_16_SCALE
@@ -165,6 +184,7 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
         if (frameCount <= 0) return
         val out = replaceOutputBuffer(frameCount * bytesPerFrame)
         for (frame in 0 until frameCount) {
+          stepRampTowards(snapshot)
           for (ch in 0 until channels) {
             val rawSample = inputBuffer.getFloat().toDouble()
             val processed = processChannelSample(rawSample, ch, snapshot)
@@ -177,22 +197,51 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
     }
   }
 
+  private fun stepRampTowards(snapshot: EqSnapshot) {
+    val rem = rampSamplesRemaining
+    if (rem <= 0) return
+    val alpha = 1.0 / rem.toDouble()
+    curPreampLinear += (snapshot.preampLinear - curPreampLinear) * alpha
+    for (band in 0 until WinampEqSpec.BAND_COUNT) {
+      curB0[band] += (snapshot.b0[band] - curB0[band]) * alpha
+      curB1[band] += (snapshot.b1[band] - curB1[band]) * alpha
+      curB2[band] += (snapshot.b2[band] - curB2[band]) * alpha
+      curA1[band] += (snapshot.a1[band] - curA1[band]) * alpha
+      curA2[band] += (snapshot.a2[band] - curA2[band]) * alpha
+    }
+    rampSamplesRemaining = rem - 1
+  }
+
+  private fun snapCurrentCoeffsTo(snapshot: EqSnapshot) {
+    lastAppliedSnapshot = snapshot
+    rampSamplesRemaining = 0
+    curPreampLinear = snapshot.preampLinear
+    for (band in 0 until WinampEqSpec.BAND_COUNT) {
+      curB0[band] = snapshot.b0[band]
+      curB1[band] = snapshot.b1[band]
+      curB2[band] = snapshot.b2[band]
+      curA1[band] = snapshot.a1[band]
+      curA2[band] = snapshot.a2[band]
+    }
+  }
+
   private fun processChannelSample(
     inputSample: Double,
     channelIndex: Int,
     snapshot: EqSnapshot,
   ): Double {
-    var x = inputSample * snapshot.preampLinear
+    var x = inputSample * curPreampLinear
     val stateOffset = channelIndex * WinampEqSpec.BAND_COUNT
     val bandActive = snapshot.bandActive
-    val b0 = snapshot.b0
-    val b1 = snapshot.b1
-    val b2 = snapshot.b2
-    val a1 = snapshot.a1
-    val a2 = snapshot.a2
+    val ramping = rampSamplesRemaining > 0
+    val b0 = if (ramping) curB0 else snapshot.b0
+    val b1 = if (ramping) curB1 else snapshot.b1
+    val b2 = if (ramping) curB2 else snapshot.b2
+    val a1 = if (ramping) curA1 else snapshot.a1
+    val a2 = if (ramping) curA2 else snapshot.a2
 
     for (band in 0 until WinampEqSpec.BAND_COUNT) {
-      if (!bandActive[band]) continue
+      if (!bandActive[band] && !ramping) continue
       val idx = stateOffset + band
       val curZ1 = z1[idx]
       val curZ2 = z2[idx]
@@ -287,6 +336,7 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
   }
 
   companion object {
+    private const val RAMP_MS = 10
     private const val PCM_16_SCALE = 32768.0
     private const val INV_PCM_16_SCALE = 1.0 / PCM_16_SCALE
   }

@@ -3,6 +3,7 @@ package com.droidamp.player
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.droidamp.player.audio.audiophile.ParametricEqStore
 import com.droidamp.player.audio.service.DspPreferencesStore
 import com.droidamp.player.audio.service.Media3AudioEngineController
 import com.droidamp.player.domain.contract.AudioEngineController
@@ -114,6 +115,10 @@ class DroidAmpAppContainer private constructor(
       eqfCodec = eqfCodec,
       q2Codec = q2Codec,
     )
+  val parametricEqStore: ParametricEqStore =
+    ParametricEqStore(
+      gateway = FileByteStoreGateway(File(appContext.filesDir, "audiophile")),
+    )
   val autoEqCatalogProvider: AutoEqCatalogProvider =
     AndroidAutoEqCatalogProvider(
       context = appContext,
@@ -142,6 +147,7 @@ class DroidAmpAppContainer private constructor(
       iniCodec = iniCodec,
       appPreferencesRepository = appPreferencesRepository,
       userEqPresetStore = userEqPresetStore,
+      parametricEqStore = parametricEqStore,
     )
 
   companion object {
@@ -165,6 +171,7 @@ class DroidAmpAppContainer private constructor(
       iniCodec: WinampIniCodec = WinampIniParser(),
       appPreferencesRepository: AppPreferencesRepository = InMemoryAppPreferencesRepository(),
       userEqPresetStore: UserEqPresetStore? = null,
+      parametricEqStore: ParametricEqStore? = null,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -184,6 +191,7 @@ class DroidAmpAppContainer private constructor(
             iniCodec = iniCodec,
             appPreferencesRepository = appPreferencesRepository,
             userEqPresetStore = userEqPresetStore,
+            parametricEqStore = parametricEqStore,
           ) as T
         }
       }

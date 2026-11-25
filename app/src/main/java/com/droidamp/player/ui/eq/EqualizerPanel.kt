@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import com.droidamp.player.audio.dsp.BiquadFilter
 import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.EqPreset
 import com.droidamp.player.domain.model.EqualizerState
@@ -73,6 +74,8 @@ import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.recessedBevel
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
@@ -862,6 +865,38 @@ private fun EqResponseSplineCanvas(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val responseBins =
+    remember(bandsDb, preampDb) {
+      if (bandsDb.isEmpty()) {
+        FloatArray(0)
+      } else {
+        val sr = 44_100
+        val coeffs =
+          Array(WinampEqSpec.BAND_COUNT) { band ->
+            val gain = bandsDb.getOrElse(band) { 0f }
+            BiquadFilter.peakingEq(
+              sampleRateHz = sr,
+              centerFreqHz = WinampEqSpec.BAND_FREQUENCIES_HZ[band].toDouble(),
+              gainDb = gain,
+              q = BiquadFilter.DEFAULT_Q,
+              maxGainDb = WinampEqSpec.MAX_DB,
+            )
+          }
+        val binCount = 72
+        val lnMin = ln(30.0)
+        val lnMax = ln(20_000.0)
+        val clampedPreamp = WinampEqSpec.clampDb(preampDb).toDouble()
+        FloatArray(binCount) { i ->
+          val freq = exp(lnMin + (lnMax - lnMin) * (i.toDouble() / (binCount - 1)))
+          var sumDb = clampedPreamp * 0.35
+          for (c in coeffs) {
+            sumDb += BiquadFilter.magnitudeDbAt(c, freq, sr)
+          }
+          WinampEqSpec.clampDb(sumDb.toFloat())
+        }
+      }
+    }
+
   Canvas(modifier = modifier) {
     val midY = size.height * 0.5f
     // 0dB reference line
@@ -872,24 +907,19 @@ private fun EqResponseSplineCanvas(
       strokeWidth = 1f,
     )
 
-    if (bandsDb.isEmpty()) return@Canvas
-    val stepX = size.width / (bandsDb.size - 1).coerceAtLeast(1)
+    if (responseBins.isEmpty()) return@Canvas
+    val stepX = size.width / (responseBins.size - 1).coerceAtLeast(1)
     val path = Path()
     val strokeColor = if (enabled) skin.vfd.eqCurveStroke else skin.vfd.phosphorDim
 
-    bandsDb.forEachIndexed { idx, db ->
-      val effective = WinampEqSpec.clampDb(db + preampDb * 0.35f)
-      val norm = (effective - WinampEqSpec.MIN_DB) / 24f // 0..1
+    for (idx in responseBins.indices) {
+      val norm = (responseBins[idx] - WinampEqSpec.MIN_DB) / 24f // 0..1
       val x = idx * stepX
       val y = size.height - norm * size.height
       if (idx == 0) {
         path.moveTo(x, y)
       } else {
-        val prevX = (idx - 1) * stepX
-        val prevEffective = WinampEqSpec.clampDb(bandsDb[idx - 1] + preampDb * 0.35f)
-        val prevY = size.height - ((prevEffective - WinampEqSpec.MIN_DB) / 24f) * size.height
-        val cx = (prevX + x) * 0.5f
-        path.cubicTo(cx, prevY, cx, y, x, y)
+        path.lineTo(x, y)
       }
     }
 

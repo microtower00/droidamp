@@ -334,6 +334,17 @@ private fun wrongSlotRedirectSpec(
         canRedirect = true,
       )
 
+    DetectedWinampFormat.AutoEqTxt ->
+      WrongSlotRedirectSpec(
+        title = "AUTOEQ PROFILE DETECTED (.TXT)",
+        headline = "${notice.fileName.uppercase()} IS AN AUTOEQ / PEQ CURVE",
+        detail =
+          "This file contains EqualizerAPO / Oratory1990 parametric EQ bands. " +
+            "Import into Parametric EQ & enable it now?",
+        actionLabel = "IMPORT PEQ",
+        canRedirect = true,
+      )
+
     DetectedWinampFormat.PlaylistM3u ->
       WrongSlotRedirectSpec(
         title = "PLAYLIST DETECTED (.M3U)",

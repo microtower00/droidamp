@@ -24,6 +24,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.droidamp.player.MainActivity
 import com.droidamp.player.R
+import com.droidamp.player.audio.audiophile.ParametricEqState
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.dsp.ReplayGainTagParser
 import com.droidamp.player.domain.model.AudioTrack
@@ -84,6 +85,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private var currentMediaItems: List<MediaItem> = emptyList()
   private var currentDspSettings: DspSettings = DspSettings()
   private var currentEqualizerState: EqualizerState = EqualizerState()
+  private var currentParametricEqState: ParametricEqState = ParametricEqState()
   private var currentVolume: Int = PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME
   private var currentBalance: Int = 0
   private var currentRepeatMode: RepeatMode = RepeatMode.OFF
@@ -939,6 +941,12 @@ class DroidAmpPlaybackService : MediaSessionService() {
       currentEqualizerState = state
       chain0.applyEqualizerState(state)
       chain1.applyEqualizerState(state)
+    }
+
+    override fun applyParametricEqState(state: ParametricEqState) {
+      currentParametricEqState = state
+      chain0.applyParametricEqState(state)
+      chain1.applyParametricEqState(state)
     }
 
     override fun applyVolume(volume0To255: Int) {

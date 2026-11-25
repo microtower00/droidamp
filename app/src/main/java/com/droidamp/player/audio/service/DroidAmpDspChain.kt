@@ -6,6 +6,8 @@ import androidx.media3.common.util.UnstableApi
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.audio.audiophile.FloatPipelineNormalizerProcessor
 import com.droidamp.player.audio.audiophile.OutputDitherProcessor
+import com.droidamp.player.audio.audiophile.ParametricEqProcessor
+import com.droidamp.player.audio.audiophile.ParametricEqState
 import com.droidamp.player.audio.audiophile.SoftKneeLimiterProcessor
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.dsp.ReplayGainProcessor
@@ -28,6 +30,7 @@ import com.droidamp.player.domain.model.VisualizerFrame
 class DroidAmpDspChain(
   val floatNormalizerProcessor: FloatPipelineNormalizerProcessor = FloatPipelineNormalizerProcessor(),
   val replayGainProcessor: ReplayGainProcessor = ReplayGainProcessor(),
+  val parametricEqProcessor: ParametricEqProcessor = ParametricEqProcessor(),
   val eqProcessor: WinampTenBandEqProcessor = WinampTenBandEqProcessor(),
   val volumeBalanceProcessor: VolumeBalanceProcessor = VolumeBalanceProcessor(),
   val softKneeLimiterProcessor: SoftKneeLimiterProcessor = SoftKneeLimiterProcessor(),
@@ -44,6 +47,7 @@ class DroidAmpDspChain(
     buildList {
       if (AudiophileFeatureFlags.ENABLE_FLOAT_PIPELINE) add(floatNormalizerProcessor)
       add(replayGainProcessor)
+      if (AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) add(parametricEqProcessor)
       add(eqProcessor)
       add(volumeBalanceProcessor)
       if (AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER) add(softKneeLimiterProcessor)
@@ -56,6 +60,7 @@ class DroidAmpDspChain(
   fun setBitPerfectBypass(bypass: Boolean) {
     floatNormalizerProcessor.bitPerfectBypass = bypass
     replayGainProcessor.bitPerfectBypass = bypass
+    parametricEqProcessor.bitPerfectBypass = bypass
     eqProcessor.bitPerfectBypass = bypass
     volumeBalanceProcessor.bitPerfectBypass = bypass
     softKneeLimiterProcessor.bitPerfectBypass = bypass
@@ -68,6 +73,10 @@ class DroidAmpDspChain(
     replayGainProcessor.setConfig(safe.replayGainMode, safe.replayGainPreampDb)
     softKneeLimiterProcessor.enabled = safe.limiterEnabled
     outputDitherProcessor.mode = safe.outputDitherMode
+  }
+
+  fun applyParametricEqState(state: ParametricEqState) {
+    parametricEqProcessor.updateState(state)
   }
 
   fun applyEqualizerState(state: EqualizerState) {

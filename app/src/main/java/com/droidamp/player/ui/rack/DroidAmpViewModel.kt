@@ -2,6 +2,15 @@ package com.droidamp.player.ui.rack
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.audio.audiophile.AutoEqTxtCodec
+import com.droidamp.player.audio.audiophile.DeviceAudioBinding
+import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.ParametricEqStore
+import com.droidamp.player.audio.audiophile.PeqBand
+import com.droidamp.player.audio.audiophile.PeqProfile
+import com.droidamp.player.audio.service.AudioOutputDeviceInfo
+import com.droidamp.player.audio.service.AudioOutputDeviceType
 import com.droidamp.player.domain.contract.AudioEngineController
 import com.droidamp.player.domain.contract.AutoEqPresetResolver
 import com.droidamp.player.domain.contract.AutoEqRule
@@ -88,6 +97,7 @@ private val DRIVE_OR_SCHEME_PREFIX_REGEX =
 enum class ImportSlot {
   SKIN_WSZ,
   EQ_PRESET_EQF,
+  AUTO_EQ_TXT,
   MIGRATION_INI,
   MIGRATION_Q1,
   MIGRATION_Q2,
@@ -131,6 +141,7 @@ class DroidAmpViewModel(
   private val iniCodec: WinampIniCodec = WinampIniParser(),
   private val appPreferencesRepository: AppPreferencesRepository = InMemoryAppPreferencesRepository(),
   private val userEqPresetStore: UserEqPresetStore? = null,
+  private val parametricEqStore: ParametricEqStore? = null,
 ) : ViewModel() {
 
   private data class AutoEqTriggerKey(
@@ -171,6 +182,17 @@ class DroidAmpViewModel(
   val userAutoEqRules: StateFlow<List<AutoEqRule>> =
     userEqPresetStore?.userAutoEqRules ?: _ephemeralUserAutoEqRules.asStateFlow()
 
+  private val _ephemeralPeqProfiles = MutableStateFlow<List<PeqProfile>>(emptyList())
+  private val _ephemeralPeqState = MutableStateFlow(ParametricEqState())
+  private val _ephemeralDeviceBindings = MutableStateFlow<List<DeviceAudioBinding>>(emptyList())
+  val peqProfiles: StateFlow<List<PeqProfile>> =
+    parametricEqStore?.profiles ?: _ephemeralPeqProfiles.asStateFlow()
+  val parametricEqState: StateFlow<ParametricEqState> =
+    parametricEqStore?.activeState ?: _ephemeralPeqState.asStateFlow()
+  val deviceAudioBindings: StateFlow<List<DeviceAudioBinding>> =
+    parametricEqStore?.deviceBindings ?: _ephemeralDeviceBindings.asStateFlow()
+  val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> = audioEngine.activeOutputDevice
+
   private val _uiState = MutableStateFlow(RackUiState())
   val uiState: StateFlow<RackUiState> = _uiState.asStateFlow()
 
@@ -190,11 +212,16 @@ class DroidAmpViewModel(
     }
     viewModelScope.launch {
       userEqPresetStore?.ensureLoaded()
+      parametricEqStore?.ensureLoaded()
+      parametricEqStore?.activeState?.value?.let { loadedPeq ->
+        audioEngine.setParametricEqState(loadedPeq)
+      }
     }
     observeAppPreferences()
     refreshLibraryFromCurrentRoot()
     observeLinkedRootHydration()
     observeAutoEqMatching()
+    observeDeviceAudioProfiles()
   }
 
   private fun observeAppPreferences() {
@@ -979,6 +1006,12 @@ class DroidAmpViewModel(
           return
         }
       }
+      ImportSlot.AUTO_EQ_TXT -> {
+        if (detected == DetectedWinampFormat.AutoEqTxt) {
+          importAutoEqTxtBytes(fileName, rawBytes)
+          return
+        }
+      }
     }
 
     _localRecoveryNotice.value =
@@ -988,6 +1021,201 @@ class DroidAmpViewModel(
         detectedFormat = detected,
         rawBytes = rawBytes,
       )
+  }
+
+  private fun importAutoEqTxtBytes(
+    fileName: String,
+    rawBytes: ByteArray,
+  ) {
+    val fallbackName = fileName.substringBeforeLast('.').trim().ifEmpty { "AutoEQ Profile" }
+    val text = decodeTextBytes(rawBytes)
+    val parsed = AutoEqTxtCodec.parse(text, fallbackName)
+    if (parsed == null) {
+      val banner = "AUTOEQ .TXT IMPORT FAILED: NO VALID FILTERS"
+      _uiState.update { it.copy(statusBanner = banner) }
+      showLibraryBanner(banner)
+      return
+    }
+    viewModelScope.launch {
+      val saved =
+        if (parametricEqStore != null) {
+          parametricEqStore.saveProfile(parsed)
+        } else {
+          val safe = parsed.sanitized()
+          _ephemeralPeqProfiles.update { existing ->
+            existing.filterNot { it.id == safe.id } + safe
+          }
+          safe
+        }
+      val nextState =
+        ParametricEqState(
+          enabled = true,
+          activeProfileId = saved.id,
+          preampDb = saved.preampDb,
+          bands = saved.bands,
+        )
+      applyAndPersistPeqState(nextState)
+      val banner = "PEQ LOADED: ${saved.name.uppercase()} (${saved.bands.size} BANDS)"
+      _uiState.update { it.copy(statusBanner = banner) }
+      showAutoEqFeedback(banner)
+      showLibraryBanner(banner)
+    }
+  }
+
+  fun setPeqEnabled(enabled: Boolean) {
+    val next = parametricEqState.value.copy(enabled = enabled)
+    applyAndPersistPeqStateAsync(next)
+  }
+
+  fun setPeqPreampDb(db: Float) {
+    val next = parametricEqState.value.copy(preampDb = db)
+    applyAndPersistPeqStateAsync(next)
+  }
+
+  fun applyAutoHeadroomToPeq() {
+    val cur = parametricEqState.value
+    val headroomPreamp = AutoEqTxtCodec.computeAutoHeadroomPreampDb(cur.bands)
+    applyAndPersistPeqStateAsync(cur.copy(preampDb = headroomPreamp))
+  }
+
+  fun updatePeqBands(bands: List<PeqBand>) {
+    val next = parametricEqState.value.copy(bands = bands, activeProfileId = null)
+    applyAndPersistPeqStateAsync(next)
+  }
+
+  fun applyPeqProfile(profile: PeqProfile) {
+    val next =
+      ParametricEqState(
+        enabled = true,
+        activeProfileId = profile.id,
+        preampDb = profile.preampDb,
+        bands = profile.bands,
+      )
+    applyAndPersistPeqStateAsync(next)
+  }
+
+  fun deletePeqProfile(profileId: String) {
+    viewModelScope.launch {
+      if (parametricEqStore != null) {
+        parametricEqStore.deleteProfile(profileId)
+      } else {
+        _ephemeralPeqProfiles.update { list -> list.filterNot { it.id == profileId } }
+      }
+      if (parametricEqState.value.activeProfileId == profileId) {
+        applyAndPersistPeqState(parametricEqState.value.copy(activeProfileId = null))
+      }
+    }
+  }
+
+  fun bindCurrentDeviceToCurrentSetup(
+    profileId: String? = parametricEqState.value.activeProfileId,
+    bs2bPresetName: String? = null,
+  ) {
+    val dev = activeOutputDevice.value
+    val resolvedProfileId = profileId ?: run {
+      // Save current custom PEQ bands as a dedicated device profile if no saved profile selected
+      val st = parametricEqState.value
+      if (st.bands.isNotEmpty()) {
+        AutoEqTxtCodec.generateProfileId(dev.displayName)
+      } else {
+        null
+      }
+    }
+    viewModelScope.launch {
+      if (profileId == null && resolvedProfileId != null && parametricEqState.value.bands.isNotEmpty()) {
+        val st = parametricEqState.value
+        val generated =
+          PeqProfile(
+            id = resolvedProfileId,
+            name = "${dev.displayName} PEQ",
+            preampDb = st.preampDb,
+            bands = st.bands,
+          )
+        if (parametricEqStore != null) {
+          parametricEqStore.saveProfile(generated)
+        } else {
+          _ephemeralPeqProfiles.update { it.filterNot { p -> p.id == generated.id } + generated }
+        }
+      }
+      val binding =
+        DeviceAudioBinding(
+          deviceKey = dev.deviceKey,
+          deviceDisplayName = dev.displayName,
+          peqProfileId = resolvedProfileId,
+          bs2bPresetName = bs2bPresetName,
+        )
+      if (parametricEqStore != null) {
+        parametricEqStore.saveDeviceBinding(binding)
+      } else {
+        _ephemeralDeviceBindings.update { it.filterNot { b -> b.deviceKey == binding.deviceKey } + binding }
+      }
+      showAutoEqFeedback("BOUND: ${dev.displayName.uppercase()}")
+    }
+  }
+
+  fun deleteDeviceBinding(deviceKey: String) {
+    viewModelScope.launch {
+      if (parametricEqStore != null) {
+        parametricEqStore.deleteDeviceBinding(deviceKey)
+      } else {
+        _ephemeralDeviceBindings.update { list -> list.filterNot { it.deviceKey == deviceKey } }
+      }
+    }
+  }
+
+  private fun applyAndPersistPeqStateAsync(state: ParametricEqState) {
+    val sanitized = state.sanitized()
+    audioEngine.setParametricEqState(sanitized)
+    viewModelScope.launch {
+      if (parametricEqStore != null) {
+        parametricEqStore.saveActiveState(sanitized)
+      } else {
+        _ephemeralPeqState.value = sanitized
+      }
+    }
+  }
+
+  private suspend fun applyAndPersistPeqState(state: ParametricEqState) {
+    val sanitized = state.sanitized()
+    audioEngine.setParametricEqState(sanitized)
+    if (parametricEqStore != null) {
+      parametricEqStore.saveActiveState(sanitized)
+    } else {
+      _ephemeralPeqState.value = sanitized
+    }
+  }
+
+  private fun observeDeviceAudioProfiles() {
+    if (!AudiophileFeatureFlags.ENABLE_PER_DEVICE_PROFILES) return
+    viewModelScope.launch {
+      audioEngine.activeOutputDevice
+        .map { it.deviceKey }
+        .distinctUntilChanged()
+        .collect { deviceKey ->
+          parametricEqStore?.ensureLoaded()
+          val device = audioEngine.activeOutputDevice.value
+          val binding = deviceAudioBindings.value.firstOrNull { it.deviceKey == deviceKey } ?: return@collect
+          val targetProfileId = binding.peqProfileId ?: return@collect
+          if (!AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) return@collect
+          val matched = peqProfiles.value.firstOrNull { it.id == targetProfileId } ?: return@collect
+          val nextState =
+            ParametricEqState(
+              enabled = true,
+              activeProfileId = matched.id,
+              preampDb = matched.preampDb,
+              bands = matched.bands,
+            )
+          applyAndPersistPeqState(nextState)
+          val routeTag =
+            when (device.type) {
+              AudioOutputDeviceType.USB_DAC -> "USB"
+              AudioOutputDeviceType.BLUETOOTH -> "BT"
+              AudioOutputDeviceType.WIRED_HEADSET -> "HP"
+              else -> "OUT"
+            }
+          showAutoEqFeedback("PEQ: ${matched.name.uppercase()} ($routeTag)")
+        }
+    }
   }
 
   private fun applySingleEqfBytes(
@@ -1244,6 +1472,11 @@ class DroidAmpViewModel(
           showLibraryBanner(banner)
           skinRepository.dismissRecoveryNotice()
         }
+      }
+
+      DetectedWinampFormat.AutoEqTxt -> {
+        skinRepository.dismissRecoveryNotice()
+        importAutoEqTxtBytes(notice.fileName, notice.rawBytes)
       }
 
       DetectedWinampFormat.PlaylistM3u,

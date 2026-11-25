@@ -1,5 +1,6 @@
 package com.droidamp.player.interop
 
+import com.droidamp.player.audio.audiophile.AutoEqTxtCodec
 import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.zip.ZipInputStream
@@ -21,6 +22,8 @@ sealed interface DetectedWinampFormat {
   data object AutoEqQ2 : DetectedWinampFormat
 
   data object WinampIni : DetectedWinampFormat
+
+  data object AutoEqTxt : DetectedWinampFormat
 
   data object PlaylistM3u : DetectedWinampFormat
 
@@ -245,6 +248,10 @@ object DroidAmpFileSniffer {
       if (hasTrackLikeLines) {
         return DetectedWinampFormat.PlaylistM3u
       }
+    }
+
+    if (AutoEqTxtCodec.looksLikeAutoEqTxt(textSample)) {
+      return DetectedWinampFormat.AutoEqTxt
     }
 
     return DetectedWinampFormat.Unsupported("Unrecognized file format.")

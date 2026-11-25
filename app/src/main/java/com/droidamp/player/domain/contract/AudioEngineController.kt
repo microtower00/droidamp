@@ -1,5 +1,7 @@
 package com.droidamp.player.domain.contract
 
+import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.service.AudioOutputDeviceInfo
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqPreset
@@ -24,6 +26,8 @@ private val DefaultDspSettingsFlow: StateFlow<DspSettings> =
   MutableStateFlow(DspSettings()).asStateFlow()
 private val DefaultPlaybackRecoveryNoticeFlow: StateFlow<PlaybackRecoveryNotice?> =
   MutableStateFlow<PlaybackRecoveryNotice?>(null).asStateFlow()
+private val DefaultOutputDeviceFlow: StateFlow<AudioOutputDeviceInfo> =
+  MutableStateFlow(AudioOutputDeviceInfo.PHONE_SPEAKER).asStateFlow()
 
 interface AudioEngineController {
   val playbackState: StateFlow<PlaybackState>
@@ -32,6 +36,8 @@ interface AudioEngineController {
     get() = DefaultDspSettingsFlow
   val playbackRecoveryNotice: StateFlow<PlaybackRecoveryNotice?>
     get() = DefaultPlaybackRecoveryNoticeFlow
+  val activeOutputDevice: StateFlow<AudioOutputDeviceInfo>
+    get() = DefaultOutputDeviceFlow
 
   fun play()
   fun pause()
@@ -72,6 +78,7 @@ interface AudioEngineController {
   fun clearClipIndicator() {}
 
   fun setDspSettings(settings: DspSettings) {}
+  fun setParametricEqState(state: ParametricEqState) {}
 
   fun setReplayGainMetadata(
     trackId: String,
