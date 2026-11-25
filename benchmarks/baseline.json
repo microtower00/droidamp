@@ -45,7 +45,7 @@
     {
       "id": "dsp.true_peak_fast_path_us",
       "category": "Audio Render Thread DSP",
-      "value": 3.8536,
+      "value": 4.0212,
       "unit": "us/buf",
       "allocBytes": 0,
       "lowerIsBetter": true,
@@ -55,7 +55,7 @@
     {
       "id": "dsp.true_peak_full_4x_us",
       "category": "Audio Render Thread DSP",
-      "value": 105.7758,
+      "value": 108.7244,
       "unit": "us/buf",
       "allocBytes": 0,
       "lowerIsBetter": true,
@@ -65,7 +65,7 @@
     {
       "id": "dsp.geq_10band_3active_us",
       "category": "Audio Render Thread DSP",
-      "value": 41.7181,
+      "value": 42.2971,
       "unit": "us/buf",
       "allocBytes": 0,
       "lowerIsBetter": true,
@@ -75,7 +75,7 @@
     {
       "id": "dsp.peq_10band_6active_us",
       "category": "Audio Render Thread DSP",
-      "value": 61.9066,
+      "value": 60.7833,
       "unit": "us/buf",
       "allocBytes": 0,
       "lowerIsBetter": true,
@@ -85,7 +85,7 @@
     {
       "id": "dsp.full_audiophile_chain_us",
       "category": "Audio Render Thread DSP",
-      "value": 165.2647,
+      "value": 165.0539,
       "unit": "us/buf",
       "allocBytes": 0,
       "lowerIsBetter": true,
@@ -95,7 +95,7 @@
     {
       "id": "vis.read_spectrum_us",
       "category": "Visualizer Readout",
-      "value": 27.5991,
+      "value": 27.0315,
       "unit": "us/frame",
       "allocBytes": 600,
       "lowerIsBetter": true,
@@ -105,7 +105,7 @@
     {
       "id": "vis.read_oscilloscope_us",
       "category": "Visualizer Readout",
-      "value": 1.8935,
+      "value": 1.7131,
       "unit": "us/frame",
       "allocBytes": 408,
       "lowerIsBetter": true,
@@ -115,7 +115,7 @@
     {
       "id": "vis.read_vu_true_peak_us",
       "category": "Visualizer Readout",
-      "value": 0.3373,
+      "value": 0.2216,
       "unit": "us/frame",
       "allocBytes": 112,
       "lowerIsBetter": true,
@@ -145,7 +145,7 @@
     {
       "id": "dsp.ebu_r128_3min_track_ms",
       "category": "Background EBU R128 I/O & Throughput",
-      "value": 925.8029,
+      "value": 998.5309,
       "unit": "ms/3min",
       "allocBytes": 95112,
       "lowerIsBetter": true,
@@ -155,12 +155,152 @@
     {
       "id": "ui.format_duration_10k_us",
       "category": "UI Row Micro-Cost",
-      "value": 3381.1240,
+      "value": 3782.7270,
       "unit": "us/10k",
       "allocBytes": 144,
       "lowerIsBetter": true,
       "budget": 15000.0000,
       "notes": "10,000 calls to formatWinampDuration + sampleRateKhzDisplay (zero Formatter/regex)"
+    },
+    {
+      "id": "startup.cold_cache_loads",
+      "category": "Cold Start & I/O",
+      "value": 1.0000,
+      "unit": "loads",
+      "allocBytes": -1,
+      "lowerIsBetter": true,
+      "budget": 1.0000,
+      "notes": "Metadata cache TSV loads during cold start + initial reconcile (target: 1)"
+    },
+    {
+      "id": "storage.cache_save_10k_ms",
+      "category": "Storage Cache & Indexing",
+      "value": 7.3976,
+      "unit": "ms/10k",
+      "allocBytes": 6441248,
+      "lowerIsBetter": true,
+      "budget": 30.0000,
+      "notes": "LibraryMetadataCache.save TSV serialization (10000 tracks)"
+    },
+    {
+      "id": "storage.cache_load_10k_ms",
+      "category": "Storage Cache & Indexing",
+      "value": 6.7620,
+      "unit": "ms/10k",
+      "allocBytes": 5217672,
+      "lowerIsBetter": true,
+      "budget": 25.0000,
+      "notes": "LibraryMetadataCache.load TSV deserialization (10000 tracks)"
+    },
+    {
+      "id": "storage.ms_tree_10k_ms",
+      "category": "Storage Cache & Indexing",
+      "value": 10.6910,
+      "unit": "ms/10k",
+      "allocBytes": 6707434,
+      "lowerIsBetter": true,
+      "budget": 45.0000,
+      "notes": "MediaStore buildVirtualTree across 10000 tracks in ~400 folders"
+    },
+    {
+      "id": "storage.ms_pl_resolve_500_ms",
+      "category": "Storage Cache & Indexing",
+      "value": 46.2769,
+      "unit": "ms/500",
+      "allocBytes": 14812064,
+      "lowerIsBetter": true,
+      "budget": 250.0000,
+      "notes": "MediaStore resolvePlaylistTracks (500 M3U entries against 5000 tracks)"
+    },
+    {
+      "id": "skin.wsz_parse_full_us",
+      "category": "Skin Parsing & Assets",
+      "value": 446.5307,
+      "unit": "us/wsz",
+      "allocBytes": 649841,
+      "lowerIsBetter": true,
+      "budget": 2500.0000,
+      "notes": "WszArchiveParser.parse full augmented .wsz (manifest + 8 BMPs + 12 PNGs + 6 ignored)"
+    },
+    {
+      "id": "skin.wsz_preview_header_us",
+      "category": "Skin Parsing & Assets",
+      "value": 362.2926,
+      "unit": "us/wsz",
+      "allocBytes": 140881,
+      "lowerIsBetter": true,
+      "budget": 2000.0000,
+      "notes": "Skin browser preview header parse (WszArchiveParser.parseHeaderAndPreviewOnly)"
+    },
+    {
+      "id": "interop.m3u8_5k_us",
+      "category": "Interop & Parsers",
+      "value": 3174.8682,
+      "unit": "us/5k",
+      "allocBytes": 1660210,
+      "lowerIsBetter": true,
+      "budget": 16000.0000,
+      "notes": "WinampPlaylistCodec encodeM3u8 + parseM3u round-trip (5000 tracks)"
+    },
+    {
+      "id": "interop.pls_5k_us",
+      "category": "Interop & Parsers",
+      "value": 3859.6390,
+      "unit": "us/5k",
+      "allocBytes": 1985538,
+      "lowerIsBetter": true,
+      "budget": 20000.0000,
+      "notes": "WinampPlaylistCodec encodePls + parsePls round-trip (5000 tracks)"
+    },
+    {
+      "id": "interop.autoeq_200rules_us",
+      "category": "Interop & Parsers",
+      "value": 241.9953,
+      "unit": "us/lookup",
+      "allocBytes": 67528,
+      "lowerIsBetter": true,
+      "budget": 1250.0000,
+      "notes": "AutoEqMatcher hit + miss lookup across 200 rules"
+    },
+    {
+      "id": "interop.autoeq_txt_parse_us",
+      "category": "Interop & Parsers",
+      "value": 277.9588,
+      "unit": "us/parse",
+      "allocBytes": 44278,
+      "lowerIsBetter": true,
+      "budget": 1350.0000,
+      "notes": "AutoEqTxtCodec.parse + 200-bin headroom sweep (20 PEQ bands)"
+    },
+    {
+      "id": "queue.sort_5k_ms",
+      "category": "Large Queue Operations",
+      "value": 6.4490,
+      "unit": "ms/5k",
+      "allocBytes": 823936,
+      "lowerIsBetter": true,
+      "budget": 20.0000,
+      "notes": "Media3AudioEngineController.sortQueue(TITLE) on 5000 shuffled tracks"
+    },
+    {
+      "id": "queue.randomize_5k_ms",
+      "category": "Large Queue Operations",
+      "value": 0.9224,
+      "unit": "ms/5k",
+      "allocBytes": 160018,
+      "lowerIsBetter": true,
+      "budget": 5.0000,
+      "notes": "Media3AudioEngineController.randomizeQueue() on 5000 tracks"
+    },
+    {
+      "id": "queue.crop_5k_ms",
+      "category": "Large Queue Operations",
+      "value": 0.6468,
+      "unit": "ms/5k",
+      "allocBytes": 196128,
+      "lowerIsBetter": true,
+      "budget": 8.0000,
+      "notes": "Media3AudioEngineController.cropIndices(half) on 5000 tracks"
     }
   ]
 }
