@@ -24,9 +24,11 @@ import com.droidamp.player.skin.SkinPreferencesStore
 import com.droidamp.player.skin.SkinRepository
 import com.droidamp.player.skin.StaticSkinRepository
 import com.droidamp.player.storage.AndroidAudioMetadataProbe
+import com.droidamp.player.storage.AndroidMediaCodecDecoderChecker
 import com.droidamp.player.storage.AndroidMediaStoreGateway
 import com.droidamp.player.storage.AppPreferencesRepository
 import com.droidamp.player.storage.AppPreferencesStore
+import com.droidamp.player.storage.AudioDecoderCapabilityChecker
 import com.droidamp.player.storage.AudioMetadataExtractor
 import com.droidamp.player.storage.DataStoreAppPreferencesRepository
 import com.droidamp.player.storage.DocumentFileSafTreeGateway
@@ -73,6 +75,8 @@ class DroidAmpAppContainer private constructor(
     AudioMetadataExtractor(AndroidAudioMetadataProbe(appContext))
   val playlistCodec: PlaylistFileCodec = WinampPlaylistCodec()
 
+  val decoderCapabilityChecker: AudioDecoderCapabilityChecker = AndroidMediaCodecDecoderChecker()
+
   val safRepository: SafMusicSourceRepository =
     SafMusicSourceRepository(
       gateway = DocumentFileSafTreeGateway(appContext),
@@ -80,13 +84,15 @@ class DroidAmpAppContainer private constructor(
       metadataExtractor = metadataExtractor,
       playlistCodec = playlistCodec,
       scope = appScope,
+      decoderCapabilityChecker = decoderCapabilityChecker,
     )
 
   val mediaStoreRepository: MediaStoreMusicSourceRepository =
     MediaStoreMusicSourceRepository(
-      gateway = AndroidMediaStoreGateway(appContext),
+      gateway = AndroidMediaStoreGateway(appContext, decoderCapabilityChecker),
       metadataExtractor = metadataExtractor,
       playlistCodec = playlistCodec,
+      decoderCapabilityChecker = decoderCapabilityChecker,
     )
 
   val musicRepository: MusicSourceRepository =

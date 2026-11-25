@@ -19,7 +19,12 @@ interface CrossfadeDeck {
   val deckId: Int
   fun setPlayerVolume(volume0To1: Float)
   fun setPauseAtEndOfMediaItems(pause: Boolean)
-  fun prepareTrack(track: AudioTrack, startPositionMs: Long, playWhenReady: Boolean)
+  fun prepareTrack(
+    track: AudioTrack,
+    startPositionMs: Long,
+    playWhenReady: Boolean,
+    targetIndex: Int = -1,
+  )
   fun play()
   fun pause()
   fun stopAndClear()
@@ -141,17 +146,22 @@ class CrossfadeController(
     outgoing.setPauseAtEndOfMediaItems(true)
     outgoing.setPlayerVolume(1f)
 
-    incomingDeck.setPauseAtEndOfMediaItems(false)
-    incomingDeck.setPlayerVolume(0f)
-    incomingDeck.prepareTrack(incoming.track, startPositionMs = 0L, playWhenReady = true)
-    incomingDeck.play()
-
     listener.onCrossfadeStarted(
       incomingDeckId = incomingDeck.deckId,
       fromTrack = outgoingTrack,
       toTrack = incoming.track,
       toIndex = incoming.index,
     )
+
+    incomingDeck.setPauseAtEndOfMediaItems(false)
+    incomingDeck.setPlayerVolume(0f)
+    incomingDeck.prepareTrack(
+      track = incoming.track,
+      startPositionMs = 0L,
+      playWhenReady = true,
+      targetIndex = incoming.index,
+    )
+    incomingDeck.play()
 
     val stepMs = rampStepIntervalMs.coerceAtLeast(1L)
     val totalSteps = (fadeDurationMs / stepMs).toInt().coerceAtLeast(1)

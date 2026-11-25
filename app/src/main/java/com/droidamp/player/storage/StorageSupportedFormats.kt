@@ -49,10 +49,13 @@ internal object StorageSupportedFormats {
   fun isAudioFile(
     fileName: String,
     mimeType: String? = null,
+    capabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
   ): Boolean {
     if (isPlaylistFile(fileName) || isPlaylistMimeType(mimeType)) return false
     val ext = fileExtensionLower(fileName)
-    if (ext in SUPPORTED_AUDIO_EXTENSIONS) return true
+    if (ext in SUPPORTED_AUDIO_EXTENSIONS) {
+      return capabilityChecker.isExtensionSupported(ext)
+    }
     if (ext.isEmpty()) {
       val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
       return normalizedMime.startsWith("audio/")

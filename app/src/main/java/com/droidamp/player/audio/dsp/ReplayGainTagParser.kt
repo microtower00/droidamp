@@ -15,6 +15,16 @@ data class ReplayGainMetadata(
   val albumGainDb: Float? = null,
   val albumPeak: Float? = null,
 ) {
+  fun mergedWith(override: ReplayGainMetadata?): ReplayGainMetadata {
+    if (override == null || override == EMPTY) return this
+    return ReplayGainMetadata(
+      trackGainDb = override.trackGainDb ?: trackGainDb,
+      trackPeak = override.trackPeak ?: trackPeak,
+      albumGainDb = override.albumGainDb ?: albumGainDb,
+      albumPeak = override.albumPeak ?: albumPeak,
+    )
+  }
+
   companion object {
     val EMPTY = ReplayGainMetadata()
   }

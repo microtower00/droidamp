@@ -1036,4 +1036,55 @@ class Media3AudioEngineControllerTest {
 
     controller.close()
   }
+
+  @Test
+  fun duplicateTrackIds_preserveExactInstanceIndexAcrossSortReverseRemoveShuffleAndCrossfade() = runTest {
+    val store = createPreferencesStore(File(tempFolder.root, "dup_ids.preferences_pb"), backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, this, random = kotlin.random.Random(7))
+    advanceUntilIdle()
+
+    val a0 = track("dupA", title = "Alpha", fileName = "01_a.mp3")
+    val b1 = track("uniqueB", title = "Bravo", fileName = "02_b.mp3")
+    val a2 = track("dupA", title = "Alpha", fileName = "01_a.mp3")
+    val c3 = track("uniqueC", title = "Charlie", fileName = "03_c.mp3")
+    controller.replaceQueue(listOf(c3, a0, b1, a2), startIndex = 3, autoPlay = true) // playing second dupA at index 3
+    assertEquals(3, controller.playbackState.value.currentIndex)
+
+    // Reverse: [a2(0), b1(1), a0(2), c3(3)] -> playing instance must now be at index 0, NOT index 2!
+    controller.reverseQueue()
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Sort by TITLE: [a2(0), a0(1), b1(2), c3(3)] -> playing instance remains at index 0
+    controller.sortQueue(PlaylistSortOrder.TITLE)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Remove the OTHER duplicate at index 1 -> playing instance at index 0 remains playing
+    controller.removeIndices(setOf(1))
+    assertEquals(listOf("dupA", "uniqueB", "uniqueC"), controller.playbackState.value.queue.map { it.id })
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Now test removing the playing duplicate itself when a second copy remains in the queue
+    val dupQueue = listOf(a0, b1, a2)
+    controller.replaceQueue(dupQueue, startIndex = 0, autoPlay = true) // playing index 0
+    controller.removeIndices(setOf(0)) // removes playing instance 0 -> must advance to index 0 (b1), NOT jump to dup at index 1
+    assertEquals("uniqueB", controller.playbackState.value.currentTrack?.id)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Test shuffle ON/OFF preserving exact second occurrence of duplicate ID
+    controller.replaceQueue(listOf(a0, b1, a2, c3), startIndex = 2, autoPlay = true) // playing second dupA (index 2)
+    controller.toggleShuffle()
+    assertEquals(0, controller.playbackState.value.currentIndex)
+    controller.toggleShuffle()
+    assertEquals(2, controller.playbackState.value.currentIndex)
+
+    // Crossfade transition restart keeps polling alive
+    controller.setDspSettings(DspSettings(crossfadeSeconds = 4))
+    gateway.gatewayListener?.onCrossfadeTrackAdvanced(3, c3)
+    assertEquals(3, controller.playbackState.value.currentIndex)
+    assertEquals(PlaybackStatus.PLAYING, controller.playbackState.value.status)
+
+    controller.close()
+    advanceUntilIdle()
+  }
 }

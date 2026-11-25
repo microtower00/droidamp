@@ -70,6 +70,7 @@ interface MediaStoreGateway {
 
 class AndroidMediaStoreGateway(
   context: Context,
+  private val decoderCapabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
 ) : MediaStoreGateway {
   private val appContext = context.applicationContext
   private val resolver = appContext.contentResolver
@@ -142,8 +143,14 @@ class AndroidMediaStoreGateway(
               ?: continue
           val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
           if (StorageSupportedFormats.isPlaylistFile(displayName)) continue
+          val ext = StorageSupportedFormats.fileExtensionLower(displayName)
+          if (ext in StorageSupportedFormats.SUPPORTED_AUDIO_EXTENSIONS &&
+            !decoderCapabilityChecker.isExtensionSupported(ext)
+          ) {
+            continue
+          }
           val isMusic = if (isMusicCol >= 0) cursor.getInt(isMusicCol) != 0 else false
-          if (!isMusic && !StorageSupportedFormats.isAudioFile(displayName, mimeType)) continue
+          if (!isMusic && !StorageSupportedFormats.isAudioFile(displayName, mimeType, decoderCapabilityChecker)) continue
 
           val rawRelativePath =
             if (relPathCol >= 0) cursor.getString(relPathCol).orEmpty() else ""
@@ -380,6 +387,7 @@ class MediaStoreMusicSourceRepository(
   private val metadataExtractor: AudioMetadataExtractor,
   private val playlistCodec: PlaylistFileCodec = WinampPlaylistCodec(),
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val decoderCapabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
 ) : MusicSourceRepository {
 
   private data class NormalizedRecord(
@@ -700,7 +708,12 @@ class MediaStoreMusicSourceRepository(
   }
 
   private fun buildVirtualTree(): VirtualFolderTree {
-    val rawRecords = gateway.queryAudioTracks()
+    val rawRecords =
+      gateway.queryAudioTracks().filter { record ->
+        val ext = StorageSupportedFormats.fileExtensionLower(record.displayName)
+        ext !in StorageSupportedFormats.SUPPORTED_AUDIO_EXTENSIONS ||
+          decoderCapabilityChecker.isExtensionSupported(ext)
+      }
     val nodes = LinkedHashMap<String, VirtualFolderNode>()
     nodes[""] = VirtualFolderNode(key = "", name = ROOT_DISPLAY_SEGMENT, segments = emptyList())
 
