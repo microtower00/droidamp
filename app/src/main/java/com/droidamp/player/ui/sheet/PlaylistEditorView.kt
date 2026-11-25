@@ -173,6 +173,8 @@ fun PlaylistEditorView(
     remember(queue, jumpFilterQuery) {
       buildPlaylistDisplayEntries(queue = queue, jumpFilterQuery = jumpFilterQuery)
     }
+  val minSelectedIndex = remember(selectedIndices) { selectedIndices.minOrNull() }
+  val maxSelectedIndex = remember(selectedIndices) { selectedIndices.maxOrNull() }
   val listState = rememberLazyListState()
   val jumpFocusRequester = remember { FocusRequester() }
   val keyboardController = LocalSoftwareKeyboardController.current
@@ -389,6 +391,7 @@ fun PlaylistEditorView(
           items(
             items = filteredEntries,
             key = { it.rowKey },
+            contentType = { "queue_row" },
           ) { entry ->
             val originalIndex = entry.originalIndex
             val track = entry.track
@@ -410,11 +413,16 @@ fun PlaylistEditorView(
               } else {
                 rawRowBg
               }
-            val liftProgress by animateFloatAsState(
-              targetValue = if (useQueueMotion && isDragging) 1f else 0f,
-              animationSpec = spring(dampingRatio = 0.90f, stiffness = 1200f),
-              label = "queueRowLift",
-            )
+            val liftProgress =
+              if (useQueueMotion) {
+                animateFloatAsState(
+                  targetValue = if (isDragging) 1f else 0f,
+                  animationSpec = spring(dampingRatio = 0.90f, stiffness = 1200f),
+                  label = "queueRowLift",
+                ).value
+              } else {
+                0f
+              }
             val liftedRowBg =
               if (!isSelected && liftProgress > 0.001f) {
                 lerp(rowBg, skin.chassis.panelSurface, 0.45f * liftProgress)
@@ -622,9 +630,9 @@ fun PlaylistEditorView(
                 softWrap = false,
               )
               val canMoveSelectionUp =
-                if (selectedIndices.isNotEmpty()) selectedIndices.min() > 0 else originalIndex > 0
+                if (minSelectedIndex != null) minSelectedIndex > 0 else originalIndex > 0
               val canMoveSelectionDown =
-                if (selectedIndices.isNotEmpty()) selectedIndices.max() < queue.lastIndex else originalIndex < queue.lastIndex
+                if (maxSelectedIndex != null) maxSelectedIndex < queue.lastIndex else originalIndex < queue.lastIndex
               if (useQueueMotion) {
                 AnimatedVisibility(
                   visible = isSelected,

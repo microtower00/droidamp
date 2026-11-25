@@ -11,6 +11,7 @@ import com.droidamp.player.domain.model.EqualizerState
 import com.droidamp.player.domain.model.ReplayGainMode
 import com.droidamp.player.domain.model.VisualizerMode
 import com.droidamp.player.domain.model.WinampEqSpec
+import com.droidamp.player.domain.model.formatWinampDuration
 import com.droidamp.player.storage.LibraryCacheStorage
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -293,5 +294,30 @@ class AudiophileOptimizationTest {
     val album = EbuR128Analyzer.computeAlbumLoudness(listOf(floatRef, pcm16Result))
     assertNotNull(album)
     assertEquals(floatRef.integratedLufs, album!!.integratedLufs, 0.05)
+  }
+
+  @Test
+  fun formatWinampDuration_andSampleRateDisplay_zeroRegexFormattingMatchesExactSpec() {
+    assertEquals("00:00", formatWinampDuration(-500L))
+    assertEquals("00:00", formatWinampDuration(0L))
+    assertEquals("00:09", formatWinampDuration(9_000L))
+    assertEquals("01:05", formatWinampDuration(65_000L))
+    assertEquals("100:05", formatWinampDuration(6_005_000L))
+
+    fun trackWithSr(sr: Int) = AudioTrack(
+      id = "sr-$sr",
+      uriString = "file:///music/$sr.flac",
+      title = "T",
+      artist = "A",
+      fileName = "$sr.flac",
+      folderPath = "/music",
+      durationMs = 1_000L,
+      sampleRateHz = sr,
+    )
+    assertEquals("44.1", trackWithSr(44_100).sampleRateKhzDisplay)
+    assertEquals("48", trackWithSr(48_000).sampleRateKhzDisplay)
+    assertEquals("96", trackWithSr(96_000).sampleRateKhzDisplay)
+    assertEquals("176.4", trackWithSr(176_400).sampleRateKhzDisplay)
+    assertEquals("--", trackWithSr(0).sampleRateKhzDisplay)
   }
 }

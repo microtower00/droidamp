@@ -460,6 +460,8 @@ private fun PeqResponseCurveCanvas(
       }
     }
 
+  val curvePath = remember { Path() }
+  val curveStroke = remember { Stroke(width = 2.2f) }
   Canvas(modifier = modifier) {
     val midY = size.height * 0.5f
     drawLine(
@@ -470,15 +472,15 @@ private fun PeqResponseCurveCanvas(
     )
     if (responseBins.isEmpty()) return@Canvas
     val stepX = size.width / (responseBins.size - 1).coerceAtLeast(1)
-    val path = Path()
+    curvePath.rewind()
     val strokeColor = if (state.enabled) skin.vfd.eqCurveStroke else skin.vfd.phosphorDim
     for (idx in responseBins.indices) {
       val norm = ((responseBins[idx] + 24f) / 48f).coerceIn(0f, 1f)
       val x = idx * stepX
       val y = size.height - norm * size.height
-      if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+      if (idx == 0) curvePath.moveTo(x, y) else curvePath.lineTo(x, y)
     }
-    drawPath(path = path, color = strokeColor, style = Stroke(width = 2.2f))
+    drawPath(path = curvePath, color = strokeColor, style = curveStroke)
   }
 }
 

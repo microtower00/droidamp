@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -28,6 +29,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.skin.LocalDroidAmpSkin
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -37,6 +40,13 @@ enum class SliderTrackStyle {
   INTENSITY_RAMP,
   CENTER_BALANCE,
 }
+
+private data class SliderSyncSnapshot(
+  val value: Float,
+  val stepCount: Int,
+  val isFingerDragging: Boolean,
+  val reducedMotion: Boolean,
+)
 
 /**
  * Hardware horizontal fader for Position Seekbar, independent Winamp Volume (`0..255`),
@@ -69,6 +79,8 @@ fun HorizontalHardwareSlider(
   val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
   val latestMotionLab by rememberUpdatedState(motionLab)
   val latestStepCount by rememberUpdatedState(stepCount)
+  val latestHapticOnDetent by rememberUpdatedState(hapticOnDetent)
+  val latestCenterDetentHaptic by rememberUpdatedState(centerDetentHaptic)
 
   val visualNorm = remember { Animatable(value.coerceIn(0f, 1f)) }
   var isFingerDragging by remember { mutableStateOf(false) }
@@ -77,35 +89,50 @@ fun HorizontalHardwareSlider(
   }
   var wasAtCenterDetent by remember { mutableStateOf(abs(value.coerceIn(0f, 1f) - 0.5f) < 0.005f) }
 
-  LaunchedEffect(value, stepCount, isFingerDragging, motionLab.reducedMotion) {
-    val clamped = value.coerceIn(0f, 1f)
-    if (stepCount > 0) {
-      val step = (clamped * stepCount).roundToInt()
-      if (step != lastDetentStep) {
-        if (lastDetentStep >= 0 && hapticOnDetent && latestMotionLab.hapticFeedbackEnabled) {
+  LaunchedEffect(Unit) {
+    snapshotFlow {
+      SliderSyncSnapshot(
+        value = latestValue,
+        stepCount = latestStepCount,
+        isFingerDragging = isFingerDragging,
+        reducedMotion = latestMotionLab.reducedMotion,
+      )
+    }.collectLatest { snap ->
+      val clamped = snap.value.coerceIn(0f, 1f)
+      if (snap.stepCount > 0) {
+        val step = (clamped * snap.stepCount).roundToInt()
+        if (step != lastDetentStep) {
+          if (lastDetentStep >= 0 && latestHapticOnDetent && latestMotionLab.hapticFeedbackEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          }
+          lastDetentStep = step
+        }
+        if (!snap.isFingerDragging) {
+          if (snap.reducedMotion) {
+            visualNorm.snapTo(clamped)
+          } else {
+            visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
+          }
+        }
+      } else {
+        lastDetentStep = -1
+        val atCenter = abs(clamped - 0.5f) < 0.005f
+        if (
+          latestCenterDetentHaptic &&
+          atCenter &&
+          !wasAtCenterDetent &&
+          snap.isFingerDragging &&
+          latestMotionLab.hapticFeedbackEnabled
+        ) {
           haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
-        lastDetentStep = step
-      }
-      if (!isFingerDragging) {
-        if (motionLab.reducedMotion) {
-          visualNorm.snapTo(clamped)
-        } else {
-          visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
-        }
-      }
-    } else {
-      lastDetentStep = -1
-      val atCenter = abs(clamped - 0.5f) < 0.005f
-      if (centerDetentHaptic && atCenter && !wasAtCenterDetent && isFingerDragging && latestMotionLab.hapticFeedbackEnabled) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-      }
-      wasAtCenterDetent = atCenter
-      if (!isFingerDragging) {
-        if (!motionLab.reducedMotion && abs(clamped - visualNorm.value) >= 0.025f) {
-          visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
-        } else {
-          visualNorm.snapTo(clamped)
+        wasAtCenterDetent = atCenter
+        if (!snap.isFingerDragging) {
+          if (!snap.reducedMotion && abs(clamped - visualNorm.value) >= 0.025f) {
+            visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
+          } else {
+            visualNorm.snapTo(clamped)
+          }
         }
       }
     }
@@ -119,6 +146,7 @@ fun HorizontalHardwareSlider(
         .pointerInput(Unit) {
           var lastTapTimeMs = 0L
           var lastTapX = Float.NaN
+          var dragAnimJob: Job? = null
           awaitEachGesture {
             val preTouchValue = latestValue
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -131,17 +159,19 @@ fun HorizontalHardwareSlider(
 
             val applySteppedVisualDrag: (Float) -> Unit = { rawNorm ->
               val steps = latestStepCount
-              if (steps <= 0 || latestMotionLab.reducedMotion) {
-                scope.launch { visualNorm.snapTo(rawNorm) }
-              } else {
-                val snappedNorm = ((rawNorm * steps).roundToInt() / steps.toFloat()).coerceIn(0f, 1f)
-                val maxYield = 0.35f / steps.toFloat()
-                val yieldOffset = ((rawNorm - snappedNorm) * 0.25f).coerceIn(-maxYield, maxYield)
-                val target = (snappedNorm + yieldOffset).coerceIn(0f, 1f)
-                scope.launch {
-                  visualNorm.animateTo(target, spring(dampingRatio = 0.90f, stiffness = 1900f))
+              dragAnimJob?.cancel()
+              dragAnimJob =
+                if (steps <= 0 || latestMotionLab.reducedMotion) {
+                  scope.launch { visualNorm.snapTo(rawNorm) }
+                } else {
+                  val snappedNorm = ((rawNorm * steps).roundToInt() / steps.toFloat()).coerceIn(0f, 1f)
+                  val maxYield = 0.35f / steps.toFloat()
+                  val yieldOffset = ((rawNorm - snappedNorm) * 0.25f).coerceIn(-maxYield, maxYield)
+                  val target = (snappedNorm + yieldOffset).coerceIn(0f, 1f)
+                  scope.launch {
+                    visualNorm.animateTo(target, spring(dampingRatio = 0.90f, stiffness = 1900f))
+                  }
                 }
-              }
             }
 
             while (true) {
@@ -150,6 +180,7 @@ fun HorizontalHardwareSlider(
                 if (isDragging && System.currentTimeMillis() - downTimeMs <= 180L && trackStyle != SliderTrackStyle.SEEKBAR) {
                   latestOnChange(preTouchValue)
                 }
+                dragAnimJob?.cancel()
                 isDragging = false
                 isFingerDragging = false
                 lastTapTimeMs = 0L
@@ -162,6 +193,7 @@ fun HorizontalHardwareSlider(
                 if (isDragging && System.currentTimeMillis() - downTimeMs <= 180L && trackStyle != SliderTrackStyle.SEEKBAR) {
                   latestOnChange(preTouchValue)
                 }
+                dragAnimJob?.cancel()
                 isDragging = false
                 isFingerDragging = false
                 lastTapTimeMs = 0L
@@ -174,15 +206,17 @@ fun HorizontalHardwareSlider(
                   isFingerDragging = false
                   latestOnFinished()
                   val releaseTarget = latestValue.coerceIn(0f, 1f)
-                  scope.launch {
-                    if (latestMotionLab.reducedMotion) {
-                      visualNorm.snapTo(releaseTarget)
-                    } else if (latestStepCount > 0) {
-                      visualNorm.animateTo(releaseTarget, DroidAmpMotion.DetentSnapSpring)
-                    } else {
-                      visualNorm.snapTo(releaseTarget)
+                  dragAnimJob?.cancel()
+                  dragAnimJob =
+                    scope.launch {
+                      if (latestMotionLab.reducedMotion) {
+                        visualNorm.snapTo(releaseTarget)
+                      } else if (latestStepCount > 0) {
+                        visualNorm.animateTo(releaseTarget, DroidAmpMotion.DetentSnapSpring)
+                      } else {
+                        visualNorm.snapTo(releaseTarget)
+                      }
                     }
-                  }
                 } else {
                   val now = System.currentTimeMillis()
                   if (

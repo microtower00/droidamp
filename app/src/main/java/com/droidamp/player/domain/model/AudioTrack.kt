@@ -1,7 +1,5 @@
 package com.droidamp.player.domain.model
 
-import java.util.Locale
-
 enum class ChannelMode {
   MONO,
   STEREO,
@@ -38,7 +36,10 @@ data class AudioTrack(
       when {
         sampleRateHz <= 0 -> "--"
         sampleRateHz % 1000 == 0 -> (sampleRateHz / 1000).toString()
-        else -> String.format(Locale.US, "%.1f", sampleRateHz / 1000.0)
+        else -> {
+          val tenths = (sampleRateHz + 50) / 100
+          "${tenths / 10}.${tenths % 10}"
+        }
       }
 }
 
@@ -46,5 +47,11 @@ fun formatWinampDuration(durationMs: Long): String {
   val totalSeconds = (durationMs.coerceAtLeast(0L)) / 1000L
   val minutes = totalSeconds / 60L
   val seconds = totalSeconds % 60L
-  return "%02d:%02d".format(minutes, seconds)
+  return buildString(8) {
+    if (minutes < 10L) append('0')
+    append(minutes)
+    append(':')
+    if (seconds < 10L) append('0')
+    append(seconds)
+  }
 }

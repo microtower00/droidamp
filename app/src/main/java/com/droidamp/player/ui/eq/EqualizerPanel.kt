@@ -897,6 +897,8 @@ private fun EqResponseSplineCanvas(
       }
     }
 
+  val curvePath = remember { Path() }
+  val curveStroke = remember { Stroke(width = 2f) }
   Canvas(modifier = modifier) {
     val midY = size.height * 0.5f
     // 0dB reference line
@@ -909,7 +911,7 @@ private fun EqResponseSplineCanvas(
 
     if (responseBins.isEmpty()) return@Canvas
     val stepX = size.width / (responseBins.size - 1).coerceAtLeast(1)
-    val path = Path()
+    curvePath.rewind()
     val strokeColor = if (enabled) skin.vfd.eqCurveStroke else skin.vfd.phosphorDim
 
     for (idx in responseBins.indices) {
@@ -917,13 +919,13 @@ private fun EqResponseSplineCanvas(
       val x = idx * stepX
       val y = size.height - norm * size.height
       if (idx == 0) {
-        path.moveTo(x, y)
+        curvePath.moveTo(x, y)
       } else {
-        path.lineTo(x, y)
+        curvePath.lineTo(x, y)
       }
     }
 
-    drawPath(path = path, color = strokeColor, style = Stroke(width = 2f))
+    drawPath(path = curvePath, color = strokeColor, style = curveStroke)
   }
 }
 

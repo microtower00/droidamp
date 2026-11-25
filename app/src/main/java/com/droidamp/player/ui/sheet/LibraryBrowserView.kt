@@ -36,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,6 +57,7 @@ import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.RecessedWell
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 private data class LibraryNavSnapshot(
   val level: LibraryViewLevel,
@@ -209,7 +211,7 @@ fun LibraryBrowserView(
           when (snapshot.level) {
             LibraryViewLevel.ROOT, LibraryViewLevel.SKINS -> {
               LazyColumn(modifier = Modifier.fillMaxSize()) {
-                item(key = "root-folders") {
+                item(key = "root-folders", contentType = "root_action") {
                   Row(
                     modifier =
                       Modifier
@@ -241,7 +243,7 @@ fun LibraryBrowserView(
                   }
                 }
 
-                item(key = "root-playlists") {
+                item(key = "root-playlists", contentType = "root_action") {
                   Row(
                     modifier =
                       Modifier
@@ -270,7 +272,7 @@ fun LibraryBrowserView(
 
             LibraryViewLevel.FOLDERS -> {
               LazyColumn(modifier = Modifier.fillMaxSize()) {
-                item(key = "nav-up") {
+                item(key = "nav-up", contentType = "nav_up") {
                   Row(
                     modifier =
                       Modifier
@@ -301,7 +303,7 @@ fun LibraryBrowserView(
                 }
 
                 // Folder rows: tap = explore; inline [▶] / [+]
-                items(items = levelFolders.folders, key = { "dir-${it.uriString}" }) { folder ->
+                items(items = levelFolders.folders, key = { "dir-${it.uriString}" }, contentType = { "dir_row" }) { folder ->
                   Row(
                     modifier =
                       Modifier
@@ -345,7 +347,7 @@ fun LibraryBrowserView(
                 }
 
                 // Track rows: 0ms instant single-tap select (double-tap dropped per ADR-024); inline [▶] plays; [+] enqueues
-                items(items = levelFolders.tracks, key = { "trk-${it.id}" }) { track ->
+                items(items = levelFolders.tracks, key = { "trk-${it.id}" }, contentType = { "track_row" }) { track ->
                   val isSelected = track.id in selectedTrackIds
                   val inQueueCount = queueCountByTrackId[track.id] ?: 0
                   val rowBg =
@@ -411,7 +413,7 @@ fun LibraryBrowserView(
                 }
 
                 if (levelFolders.folders.isEmpty() && levelFolders.tracks.isEmpty()) {
-                  item(key = "empty-dir") {
+                  item(key = "empty-dir", contentType = "empty") {
                     Box(
                       modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                       contentAlignment = Alignment.Center,
@@ -429,7 +431,7 @@ fun LibraryBrowserView(
 
             LibraryViewLevel.PLAYLISTS -> {
               LazyColumn(modifier = Modifier.fillMaxSize()) {
-                item(key = "pl-back") {
+                item(key = "pl-back", contentType = "nav_up") {
                   Row(
                     modifier =
                       Modifier
@@ -447,7 +449,7 @@ fun LibraryBrowserView(
                 }
 
                 if (playlists.isEmpty()) {
-                  item(key = "empty-playlists") {
+                  item(key = "empty-playlists", contentType = "empty") {
                     Box(
                       modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                       contentAlignment = Alignment.Center,
@@ -460,7 +462,7 @@ fun LibraryBrowserView(
                     }
                   }
                 } else {
-                  items(items = playlists, key = { it.id }) { pl ->
+                  items(items = playlists, key = { it.id }, contentType = { "playlist_row" }) { pl ->
                     val isSelected = pl.id == selectedPlaylistId
                     val rowBg =
                       if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
@@ -666,11 +668,9 @@ private fun PingPongSelectableTrackTitle(
     scrollState.scrollTo(0)
     delay(350L)
     while (true) {
-      val max = scrollState.maxValue
-      if (max <= 0) {
-        delay(400L)
-        continue
-      }
+      val max =
+        scrollState.maxValue.takeIf { it > 0 }
+          ?: snapshotFlow { scrollState.maxValue }.first { it > 0 }
       val durationMs = (max * 14).coerceIn(1_200, 6_500)
       scrollState.animateScrollTo(max, tween(durationMillis = durationMs, easing = LinearEasing))
       delay(550L)
