@@ -667,7 +667,8 @@ class FakeAudioEngineController(
         val next =
           when (state.visualizerMode) {
             VisualizerMode.SPECTRUM -> VisualizerMode.OSCILLOSCOPE
-            VisualizerMode.OSCILLOSCOPE -> VisualizerMode.OFF
+            VisualizerMode.OSCILLOSCOPE -> VisualizerMode.VU_TRUE_PEAK
+            VisualizerMode.VU_TRUE_PEAK -> VisualizerMode.OFF
             VisualizerMode.OFF -> VisualizerMode.SPECTRUM
           }
         state.copy(visualizerMode = next)

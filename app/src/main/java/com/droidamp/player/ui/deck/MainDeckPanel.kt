@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +29,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.domain.model.ChannelMode
 import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.PlaybackStatus
@@ -85,6 +88,7 @@ fun MainDeckPanel(
   onTogglePlaylistSheet: () -> Unit,
   modifier: Modifier = Modifier,
   gestureVisualState: DeckGestureVisualState = DeckGestureVisualState(),
+  onClearClipIndicator: () -> Unit = {},
 ) {
   MainDeckPanel(
     playbackState = playbackState,
@@ -107,6 +111,8 @@ fun MainDeckPanel(
     onToggleEqVisible = onToggleEqVisible,
     onTogglePlaylistSheet = onTogglePlaylistSheet,
     modifier = modifier,
+    gestureVisualState = gestureVisualState,
+    onClearClipIndicator = onClearClipIndicator,
   )
 }
 
@@ -133,6 +139,7 @@ fun MainDeckPanel(
   onTogglePlaylistSheet: () -> Unit,
   modifier: Modifier = Modifier,
   gestureVisualState: DeckGestureVisualState = DeckGestureVisualState(),
+  onClearClipIndicator: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
   var transientMarqueeOverride by remember { mutableStateOf<String?>(null) }
@@ -246,6 +253,26 @@ fun MainDeckPanel(
                   mode = playbackState.visualizerMode,
                   onCycleMode = onCycleVisualizerMode,
                 )
+                if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING &&
+                  visualizerFrameProvider().clippedSticky
+                ) {
+                  Box(
+                    modifier =
+                      Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .background(Color(0xDDAA1111))
+                        .clickable(onClick = onClearClipIndicator)
+                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                  ) {
+                    Text(
+                      text = "CLIP",
+                      style = skin.typography.microLabel,
+                      color = Color(0xFFFFE5E5),
+                      maxLines = 1,
+                    )
+                  }
+                }
               }
             }
           }

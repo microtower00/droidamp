@@ -19,6 +19,9 @@ class ReplayGainProcessor : BaseAudioProcessor() {
   private var metadata: ReplayGainMetadata = ReplayGainMetadata.EMPTY
 
   @Volatile
+  var bitPerfectBypass: Boolean = false
+
+  @Volatile
   private var effectiveGain: Float = 1.0f
 
   fun setConfig(
@@ -64,6 +67,9 @@ class ReplayGainProcessor : BaseAudioProcessor() {
     if (!valid) {
       throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
     }
+    if (bitPerfectBypass) {
+      return AudioProcessor.AudioFormat.NOT_SET
+    }
     return inputAudioFormat
   }
 
@@ -105,8 +111,8 @@ class ReplayGainProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(sampleCount * 4)
         for (i in 0 until sampleCount) {
           val sample = inputBuffer.getFloat()
-          val scaled = (sample * gain).coerceIn(-1.0f, 1.0f)
-          out.putFloat(scaled)
+          // Preserve unclamped float headroom inside the DSP bus until final limiter/output stage.
+          out.putFloat(sample * gain)
         }
         out.flip()
       }

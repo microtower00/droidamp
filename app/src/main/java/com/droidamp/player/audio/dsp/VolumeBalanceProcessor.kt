@@ -16,6 +16,9 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
   private var volume: Int = PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME
   private var balance: Int = 0
 
+  @Volatile
+  var bitPerfectBypass: Boolean = false
+
   // Single 64-bit packed stereo gain: high 32 bits = leftGain, low 32 bits = rightGain.
   // Because max(leftBalanceScale, rightBalanceScale) == 1f, masterGain == maxOf(leftGain, rightGain).
   @Volatile
@@ -49,6 +52,9 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
           inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
     if (!valid) {
       throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+    }
+    if (bitPerfectBypass) {
+      return AudioProcessor.AudioFormat.NOT_SET
     }
     return inputAudioFormat
   }

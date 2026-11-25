@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.domain.contract.AudioEngineController
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
@@ -101,6 +102,7 @@ interface AudioEngineGateway {
   fun applyReplayGainMetadata(metadata: ReplayGainMetadata)
   fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame
   fun resetVisualizer()
+  fun clearClipIndicator() {}
   fun currentPositionMs(): Long
   fun currentDurationMs(): Long
   fun onCrossfadeProgressTick(
@@ -1177,7 +1179,13 @@ class Media3AudioEngineController(
       nextMode =
         when (state.visualizerMode) {
           VisualizerMode.SPECTRUM -> VisualizerMode.OSCILLOSCOPE
-          VisualizerMode.OSCILLOSCOPE -> VisualizerMode.OFF
+          VisualizerMode.OSCILLOSCOPE ->
+            if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+              VisualizerMode.VU_TRUE_PEAK
+            } else {
+              VisualizerMode.OFF
+            }
+          VisualizerMode.VU_TRUE_PEAK -> VisualizerMode.OFF
           VisualizerMode.OFF -> VisualizerMode.SPECTRUM
         }
       state.copy(visualizerMode = nextMode)
@@ -1191,6 +1199,13 @@ class Media3AudioEngineController(
       startVisualizerPollingIfNeeded()
     }
     persistAsync { preferencesStore.saveVisualizerMode(nextMode) }
+  }
+
+  override fun clearClipIndicator() {
+    gateway.clearClipIndicator()
+    _visualizerFrame.update { frame ->
+      if (frame.clippedSticky) frame.copy(clippedSticky = false) else frame
+    }
   }
 
   override fun setDspSettings(settings: DspSettings) {
@@ -1568,8 +1583,8 @@ class Media3AudioEngineController(
           val isPlaying = state.status == PlaybackStatus.PLAYING
           val frame = gateway.readVisualizerFrame(isPlaying)
           _visualizerFrame.value = frame
-          if (!isPlaying && frame == VisualizerFrame.SILENT) {
-            // Auto-park cleanly once decayed to SILENT so background/tests don't spin idle loops.
+          if (!isPlaying && frame.hasSilentActivity()) {
+            // Auto-park cleanly once decayed so background/tests don't spin idle loops.
             break
           }
           delay(visualizerPollIntervalMs)
@@ -1849,6 +1864,10 @@ internal class ServiceBindingAudioEngineGateway(
 
   override fun resetVisualizer() {
     serviceDelegate?.resetVisualizer()
+  }
+
+  override fun clearClipIndicator() {
+    serviceDelegate?.clearClipIndicator()
   }
 
   override fun currentPositionMs(): Long = serviceDelegate?.currentPositionMs() ?: 0L

@@ -589,13 +589,15 @@ class Media3AudioEngineControllerTest {
     advanceUntilIdle()
     assertEquals(VisualizerFrame.SILENT, controller.visualizerFrame.value)
 
-    // Cycling VisualizerMode to OFF clears visualizer immediately
+    // Cycling VisualizerMode reaches VU_TRUE_PEAK then OFF and clears visualizer immediately
     controller.play()
     advanceTimeBy(32L)
     runCurrent()
     controller.cycleVisualizerMode() // SPECTRUM -> OSCILLOSCOPE
     assertEquals(VisualizerMode.OSCILLOSCOPE, controller.playbackState.value.visualizerMode)
-    controller.cycleVisualizerMode() // OSCILLOSCOPE -> OFF
+    controller.cycleVisualizerMode() // OSCILLOSCOPE -> VU_TRUE_PEAK
+    assertEquals(VisualizerMode.VU_TRUE_PEAK, controller.playbackState.value.visualizerMode)
+    controller.cycleVisualizerMode() // VU_TRUE_PEAK -> OFF
     assertEquals(VisualizerMode.OFF, controller.playbackState.value.visualizerMode)
     assertEquals(VisualizerFrame.SILENT, controller.visualizerFrame.value)
 

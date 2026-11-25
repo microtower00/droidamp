@@ -1,8 +1,10 @@
 package com.droidamp.player.audio.dsp
 
 import com.droidamp.player.domain.model.DspSettings
+import com.droidamp.player.domain.model.OutputDitherMode
 import com.droidamp.player.domain.model.ReplayGainMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,6 +16,8 @@ class DspSettingsTest {
     assertEquals(0, settings.crossfadeSeconds)
     assertEquals(ReplayGainMode.OFF, settings.replayGainMode)
     assertEquals(0f, settings.replayGainPreampDb, 1e-6f)
+    assertFalse(settings.limiterEnabled)
+    assertEquals(OutputDitherMode.AUTO_TPDF, settings.outputDitherMode)
   }
 
   @Test

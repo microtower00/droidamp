@@ -46,6 +46,9 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
   private var configuredSampleRateHz: Int = 0
 
   @Volatile
+  var bitPerfectBypass: Boolean = false
+
+  @Volatile
   private var activeSnapshot: EqSnapshot = EqSnapshot.BYPASS
 
   // Owned exclusively by the audio render thread (or lifecycle methods when pipeline is idle).
@@ -72,6 +75,13 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
           inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
     if (!valid) {
       throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+    }
+
+    if (bitPerfectBypass) {
+      z1 = DoubleArray(0)
+      z2 = DoubleArray(0)
+      wasBypassed = true
+      return AudioProcessor.AudioFormat.NOT_SET
     }
 
     val stateSize = inputAudioFormat.channelCount * WinampEqSpec.BAND_COUNT
@@ -158,7 +168,8 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
           for (ch in 0 until channels) {
             val rawSample = inputBuffer.getFloat().toDouble()
             val processed = processChannelSample(rawSample, ch, snapshot)
-            out.putFloat(processed.coerceIn(-1.0, 1.0).toFloat())
+            // Preserve unclamped float headroom inside DSP bus; OutputDither/Limiter handles ceiling.
+            out.putFloat(processed.toFloat())
           }
         }
         out.flip()

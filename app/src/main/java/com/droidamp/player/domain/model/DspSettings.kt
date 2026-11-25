@@ -6,11 +6,19 @@ enum class ReplayGainMode {
   ALBUM,
 }
 
+enum class OutputDitherMode {
+  OFF,
+  AUTO_TPDF,
+  TPDF_NOISE_SHAPED,
+}
+
 data class DspSettings(
   val gaplessEnabled: Boolean = true,
   val crossfadeSeconds: Int = 0, // 0..12 (0 = off)
   val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
   val replayGainPreampDb: Float = 0f,
+  val limiterEnabled: Boolean = false,
+  val outputDitherMode: OutputDitherMode = OutputDitherMode.AUTO_TPDF,
 ) {
   fun sanitized(): DspSettings =
     copy(

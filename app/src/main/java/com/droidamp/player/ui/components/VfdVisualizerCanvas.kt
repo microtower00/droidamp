@@ -17,7 +17,8 @@ import kotlin.math.roundToInt
 
 /**
  * 60fps Winamp VFD Visualizer supporting 19-band Spectrum Analyzer (with peak dots),
- * real-time Oscilloscope, and Off mode — driven exclusively by the 24-entry `viscolor.txt` LUT.
+ * real-time Oscilloscope, L/R True-Peak & RMS VU meters, and Off mode —
+ * driven exclusively by the 24-entry `viscolor.txt` LUT.
  */
 @Composable
 fun VfdVisualizerCanvas(
@@ -126,6 +127,75 @@ fun VfdVisualizerCanvas(
               strokeWidth = 2f,
             )
           }
+        }
+      }
+      VisualizerMode.VU_TRUE_PEAK -> {
+        val frame = frameProvider()
+        val segCount = 18
+        val segGap = 1.5f
+        val leftPad = 10f
+        val rightPad = 2f
+        val barAreaW = (size.width - leftPad - rightPad).coerceAtLeast(16f)
+        val segW = ((barAreaW - segGap * (segCount - 1)) / segCount).coerceAtLeast(1.5f)
+        val topPad = 4f
+        val bottomReserve = if (frame.limiterGainReductionDb > 0.1f) 5f else 3f
+        val rowGap = 4f
+        val rowH = ((size.height - topPad - bottomReserve - rowGap) * 0.5f).coerceAtLeast(4f)
+        val minDb = -48f
+
+        fun drawChannelMeter(
+          rmsDb: Float,
+          peakHoldDbtp: Float,
+          yTop: Float,
+          isLeft: Boolean,
+        ) {
+          // Tiny vector 'L' / 'R' channel legend in oscilloscope accent color
+          val lc = vis.oscilloscopePrimary.copy(alpha = 0.85f)
+          if (isLeft) {
+            drawLine(lc, Offset(2f, yTop + 1f), Offset(2f, yTop + rowH - 1f), 1.4f)
+            drawLine(lc, Offset(2f, yTop + rowH - 1f), Offset(6.5f, yTop + rowH - 1f), 1.4f)
+          } else {
+            drawLine(lc, Offset(2f, yTop + 1f), Offset(2f, yTop + rowH - 1f), 1.4f)
+            drawLine(lc, Offset(2f, yTop + 1f), Offset(6f, yTop + 1f), 1.4f)
+            drawLine(lc, Offset(6f, yTop + 1f), Offset(6f, yTop + rowH * 0.5f), 1.4f)
+            drawLine(lc, Offset(2f, yTop + rowH * 0.5f), Offset(6f, yTop + rowH * 0.5f), 1.4f)
+            drawLine(lc, Offset(3.5f, yTop + rowH * 0.5f), Offset(6.5f, yTop + rowH - 1f), 1.4f)
+          }
+
+          val rmsNorm = ((rmsDb - minDb) / (0f - minDb)).coerceIn(0f, 1f)
+          val litSegs = (rmsNorm * segCount).roundToInt().coerceIn(0, segCount)
+          for (s in 0 until segCount) {
+            val sx = leftPad + s * (segW + segGap)
+            val segNorm = s.toFloat() / (segCount - 1).coerceAtLeast(1)
+            val color =
+              if (s < litSegs) {
+                vis.spectrumColorForLevel(segNorm)
+              } else {
+                vis.gridDot.copy(alpha = 0.45f)
+              }
+            drawRect(color = color, topLeft = Offset(sx, yTop), size = Size(segW, rowH))
+          }
+
+          val holdNorm = ((peakHoldDbtp - minDb) / (0f - minDb)).coerceIn(0f, 1f)
+          if (holdNorm > 0.02f) {
+            val holdSeg = (holdNorm * (segCount - 1)).roundToInt().coerceIn(0, segCount - 1)
+            val hx = leftPad + holdSeg * (segW + segGap)
+            drawRect(color = vis.peakCap, topLeft = Offset(hx, yTop), size = Size(segW, rowH))
+          }
+        }
+
+        drawChannelMeter(frame.leftRmsDb, frame.leftPeakHoldDbtp, topPad, isLeft = true)
+        drawChannelMeter(frame.rightRmsDb, frame.rightPeakHoldDbtp, topPad + rowH + rowGap, isLeft = false)
+
+        if (frame.limiterGainReductionDb > 0.1f) {
+          val grNorm = (frame.limiterGainReductionDb / 12f).coerceIn(0f, 1f)
+          val grW = barAreaW * grNorm
+          val grY = size.height - 2.5f
+          drawRect(
+            color = vis.peakCap.copy(alpha = 0.9f),
+            topLeft = Offset(leftPad + barAreaW - grW, grY),
+            size = Size(grW, 1.5f),
+          )
         }
       }
       VisualizerMode.OFF -> {

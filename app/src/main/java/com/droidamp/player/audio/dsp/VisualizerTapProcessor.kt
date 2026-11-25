@@ -5,6 +5,9 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.audio.audiophile.TruePeakDetector
+import com.droidamp.player.audio.audiophile.TruePeakSnapshot
 import com.droidamp.player.domain.model.VisualizerFrame
 import java.nio.ByteBuffer
 import kotlin.math.ceil
@@ -17,7 +20,14 @@ class VisualizerTapProcessor(
   val ringBuffer: LockFreeAudioRingBuffer = LockFreeAudioRingBuffer(),
   val fft: Radix2Fft = Radix2Fft(),
   private val nanoTimeProvider: () -> Long = System::nanoTime,
+  val truePeakDetector: TruePeakDetector = TruePeakDetector(),
 ) : BaseAudioProcessor() {
+  @Volatile
+  var bitPerfectBypass: Boolean = false
+
+  @Volatile
+  var limiterGainReductionProvider: () -> Float = { 0f }
+
   @Volatile
   private var activeSampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ
 
@@ -43,7 +53,13 @@ class VisualizerTapProcessor(
     if (!valid) {
       throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
     }
+    if (bitPerfectBypass) {
+      return AudioProcessor.AudioFormat.NOT_SET
+    }
     activeSampleRateHz = inputAudioFormat.sampleRate
+    if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+      truePeakDetector.configure(inputAudioFormat.sampleRate)
+    }
     return inputAudioFormat
   }
 
@@ -55,6 +71,7 @@ class VisualizerTapProcessor(
         DEFAULT_SAMPLE_RATE_HZ
       }
     ringBuffer.clear()
+    truePeakDetector.resetMetersPreservingClip()
     synchronized(readerLock) {
       readCursorPos = 0L
       lastReadNanos = 0L
@@ -63,6 +80,7 @@ class VisualizerTapProcessor(
 
   override fun onReset() {
     ringBuffer.clear()
+    truePeakDetector.resetAll()
     activeSampleRateHz = DEFAULT_SAMPLE_RATE_HZ
     synchronized(readerLock) {
       readCursorPos = 0L
@@ -84,6 +102,14 @@ class VisualizerTapProcessor(
           byteCount = remaining,
           channelCount = format.channelCount,
         )
+        if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+          truePeakDetector.processInterleavedPcm16(
+            buffer = inputBuffer,
+            startOffset = startPos,
+            byteCount = remaining,
+            channelCount = format.channelCount,
+          )
+        }
       }
       C.ENCODING_PCM_FLOAT -> {
         ringBuffer.writeInterleavedPcmFloat(
@@ -92,6 +118,14 @@ class VisualizerTapProcessor(
           byteCount = remaining,
           channelCount = format.channelCount,
         )
+        if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+          truePeakDetector.processInterleavedFloat(
+            buffer = inputBuffer,
+            startOffset = startPos,
+            byteCount = remaining,
+            channelCount = format.channelCount,
+          )
+        }
       }
     }
 
@@ -160,13 +194,27 @@ class VisualizerTapProcessor(
       }
       if (available < 0) {
         // Extreme write contention: hold previous bars/peaks without zeroing.
-        return if (isAllZeroLocked()) {
+        val tp =
+          if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+            truePeakDetector.readSnapshot(isPlaying = true)
+          } else {
+            TruePeakSnapshot.SILENT
+          }
+        return if (isAllZeroLocked() && tp == TruePeakSnapshot.SILENT) {
           VisualizerFrame.SILENT
         } else {
           VisualizerFrame(
             spectrumBars = smoothedBars.copyOf(),
             peakDots = peakDots.copyOf(),
             waveform = FloatArray(VisualizerFrame.WAVEFORM_SAMPLE_COUNT),
+            leftRmsDb = tp.leftRmsDb,
+            rightRmsDb = tp.rightRmsDb,
+            leftTruePeakDbtp = tp.leftTruePeakDbtp,
+            rightTruePeakDbtp = tp.rightTruePeakDbtp,
+            leftPeakHoldDbtp = tp.leftPeakHoldDbtp,
+            rightPeakHoldDbtp = tp.rightPeakHoldDbtp,
+            limiterGainReductionDb = limiterGainReductionProvider(),
+            clippedSticky = tp.clippedSticky,
           )
         }
       }
@@ -212,14 +260,33 @@ class VisualizerTapProcessor(
         waveform[i] = sampleWindow[tailStart + offset].coerceIn(-1f, 1f)
       }
 
+      val tp =
+        if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+          truePeakDetector.readSnapshot(isPlaying = true)
+        } else {
+          TruePeakSnapshot.SILENT
+        }
       return VisualizerFrame(
         spectrumBars = smoothedBars.copyOf(),
         peakDots = peakDots.copyOf(),
         waveform = waveform,
+        leftRmsDb = tp.leftRmsDb,
+        rightRmsDb = tp.rightRmsDb,
+        leftTruePeakDbtp = tp.leftTruePeakDbtp,
+        rightTruePeakDbtp = tp.rightTruePeakDbtp,
+        leftPeakHoldDbtp = tp.leftPeakHoldDbtp,
+        rightPeakHoldDbtp = tp.rightPeakHoldDbtp,
+        limiterGainReductionDb = limiterGainReductionProvider(),
+        clippedSticky = tp.clippedSticky,
       )
     }
 
+  fun clearClipIndicator() {
+    truePeakDetector.clearClipLatch()
+  }
+
   fun resetVisualizer() {
+    truePeakDetector.resetAll()
     synchronized(readerLock) {
       smoothedBars.fill(0f)
       peakDots.fill(0f)
@@ -239,13 +306,34 @@ class VisualizerTapProcessor(
         anyNonZero = true
       }
     }
-    return if (!anyNonZero) {
+    val tp =
+      if (AudiophileFeatureFlags.ENABLE_TRUE_PEAK_METERING) {
+        truePeakDetector.readSnapshot(isPlaying = false)
+      } else {
+        TruePeakSnapshot.SILENT
+      }
+    val metersSettled =
+      tp.leftRmsDb <= -59.9f &&
+        tp.rightRmsDb <= -59.9f &&
+        tp.leftTruePeakDbtp <= -59.9f &&
+        tp.rightTruePeakDbtp <= -59.9f &&
+        tp.leftPeakHoldDbtp <= -59.9f &&
+        tp.rightPeakHoldDbtp <= -59.9f
+    return if (!anyNonZero && metersSettled && !tp.clippedSticky) {
       VisualizerFrame.SILENT
     } else {
       VisualizerFrame(
         spectrumBars = smoothedBars.copyOf(),
         peakDots = peakDots.copyOf(),
         waveform = FloatArray(VisualizerFrame.WAVEFORM_SAMPLE_COUNT),
+        leftRmsDb = tp.leftRmsDb,
+        rightRmsDb = tp.rightRmsDb,
+        leftTruePeakDbtp = tp.leftTruePeakDbtp,
+        rightTruePeakDbtp = tp.rightTruePeakDbtp,
+        leftPeakHoldDbtp = tp.leftPeakHoldDbtp,
+        rightPeakHoldDbtp = tp.rightPeakHoldDbtp,
+        limiterGainReductionDb = 0f,
+        clippedSticky = tp.clippedSticky,
       )
     }
   }

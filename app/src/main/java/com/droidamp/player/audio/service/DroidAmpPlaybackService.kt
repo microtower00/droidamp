@@ -966,6 +966,11 @@ class DroidAmpPlaybackService : MediaSessionService() {
       chain1.resetVisualizer()
     }
 
+    override fun clearClipIndicator() {
+      chain0.clearClipIndicator()
+      chain1.clearClipIndicator()
+    }
+
     override fun currentPositionMs(): Long = activePlayer().currentPosition.coerceAtLeast(0L)
 
     override fun currentDurationMs(): Long {

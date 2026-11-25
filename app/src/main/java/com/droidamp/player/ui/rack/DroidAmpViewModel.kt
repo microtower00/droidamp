@@ -1658,6 +1658,7 @@ class DroidAmpViewModel(
   fun cycleRepeatMode() = audioEngine.cycleRepeatMode()
   fun toggleTimeDisplayMode() = audioEngine.toggleTimeDisplayMode()
   fun cycleVisualizerMode() = audioEngine.cycleVisualizerMode()
+  fun clearClipIndicator() = audioEngine.clearClipIndicator()
 
   // --- Equalizer ---
 

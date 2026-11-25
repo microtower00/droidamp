@@ -764,6 +764,7 @@ fun DroidAmpRackScreen(
           onCycleRepeat = viewModel::cycleRepeatMode,
           onToggleEqVisible = viewModel::toggleEqVisible,
           onTogglePlaylistSheet = viewModel::onQueueButtonPressed,
+          onClearClipIndicator = viewModel::clearClipIndicator,
           gestureVisualState =
             DeckGestureVisualState(
               chassisNudgePxProvider = { deckNudgePx.value },

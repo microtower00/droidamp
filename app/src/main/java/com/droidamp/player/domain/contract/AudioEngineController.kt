@@ -69,6 +69,7 @@ interface AudioEngineController {
   fun cycleRepeatMode()
   fun toggleTimeDisplayMode()
   fun cycleVisualizerMode()
+  fun clearClipIndicator() {}
 
   fun setDspSettings(settings: DspSettings) {}
 

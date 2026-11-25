@@ -16,6 +16,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqualizerState
+import com.droidamp.player.domain.model.OutputDitherMode
 import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.ReplayGainMode
@@ -70,6 +71,8 @@ class DspPreferencesStore(
       prefs[KEY_DSP_CROSSFADE_SECONDS] = sanitized.crossfadeSeconds
       prefs[KEY_DSP_REPLAY_GAIN_MODE] = sanitized.replayGainMode.name
       prefs[KEY_DSP_REPLAY_GAIN_PREAMP_DB] = sanitized.replayGainPreampDb
+      prefs[KEY_DSP_LIMITER_ENABLED] = sanitized.limiterEnabled
+      prefs[KEY_DSP_OUTPUT_DITHER_MODE] = sanitized.outputDitherMode.name
     }
   }
 
@@ -171,6 +174,8 @@ class DspPreferencesStore(
       prefs[KEY_DSP_CROSSFADE_SECONDS] = safeDsp.crossfadeSeconds
       prefs[KEY_DSP_REPLAY_GAIN_MODE] = safeDsp.replayGainMode.name
       prefs[KEY_DSP_REPLAY_GAIN_PREAMP_DB] = safeDsp.replayGainPreampDb
+      prefs[KEY_DSP_LIMITER_ENABLED] = safeDsp.limiterEnabled
+      prefs[KEY_DSP_OUTPUT_DITHER_MODE] = safeDsp.outputDitherMode.name
       prefs[KEY_EQ_ENABLED] = snapshot.equalizer.enabled
       prefs[KEY_EQ_AUTO_ENABLED] = snapshot.equalizer.autoEnabled
       prefs[KEY_EQ_PREAMP_DB] = safePreamp
@@ -215,12 +220,16 @@ class DspPreferencesStore(
       } else {
         0f
       }
+    val limiterEnabled = prefs[KEY_DSP_LIMITER_ENABLED] ?: false
+    val ditherMode = parseEnumOrDefault(prefs[KEY_DSP_OUTPUT_DITHER_MODE], OutputDitherMode.AUTO_TPDF)
     val dspSettings =
       DspSettings(
         gaplessEnabled = gapless,
         crossfadeSeconds = crossfade,
         replayGainMode = rgMode,
         replayGainPreampDb = rgPreamp,
+        limiterEnabled = limiterEnabled,
+        outputDitherMode = ditherMode,
       ).sanitized()
 
     val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
@@ -330,6 +339,8 @@ class DspPreferencesStore(
     private val KEY_DSP_CROSSFADE_SECONDS = intPreferencesKey("dsp_crossfade_seconds")
     private val KEY_DSP_REPLAY_GAIN_MODE = stringPreferencesKey("dsp_replay_gain_mode")
     private val KEY_DSP_REPLAY_GAIN_PREAMP_DB = floatPreferencesKey("dsp_replay_gain_preamp_db")
+    private val KEY_DSP_LIMITER_ENABLED = booleanPreferencesKey("dsp_limiter_enabled")
+    private val KEY_DSP_OUTPUT_DITHER_MODE = stringPreferencesKey("dsp_output_dither_mode")
 
     private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
     private val KEY_EQ_AUTO_ENABLED = booleanPreferencesKey("eq_auto_enabled")
