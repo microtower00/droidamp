@@ -99,6 +99,7 @@ interface AudioEngineGateway {
   fun applyDspSettings(settings: DspSettings)
   fun applyEqualizerState(state: EqualizerState)
   fun applyParametricEqState(state: ParametricEqState) {}
+  fun applyOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac: Boolean) {}
   fun applyVolume(volume0To255: Int)
   fun applyBalance(balanceMinus127To127: Int)
   fun applyReplayGainMetadata(metadata: ReplayGainMetadata)
@@ -152,6 +153,7 @@ class Media3AudioEngineController(
     systemAudioBridge.activeOutputDevice
 
   private val explicitReplayGainByTrackId = LinkedHashMap<String, ReplayGainMetadata>()
+  private val fallbackReplayGainByUri = LinkedHashMap<String, ReplayGainMetadata>()
   private var parsedReplayGainForCurrentTrack: ReplayGainMetadata = ReplayGainMetadata.EMPTY
 
   private var volumeKeyMode: VolumeKeyMode = VolumeKeyMode.SYNC_SYSTEM
@@ -187,6 +189,7 @@ class Media3AudioEngineController(
 
   init {
     gateway.setListener(this)
+    gateway.applyOutputDeviceIsHeadphoneOrUsbDac(systemAudioBridge.activeOutputDevice.value.isHeadphoneOrUsbDac)
     if (isSystemSyncActive()) {
       val sysVol = systemAudioBridge.getStreamVolume0To255()
       _playbackState.update { it.copy(volume = sysVol) }
@@ -225,6 +228,10 @@ class Media3AudioEngineController(
             pausedByOutputDisconnect = false
             play()
           }
+        }
+
+        override fun onActiveOutputDeviceChanged(device: AudioOutputDeviceInfo) {
+          gateway.applyOutputDeviceIsHeadphoneOrUsbDac(device.isHeadphoneOrUsbDac)
         }
       },
     )
@@ -1225,6 +1232,18 @@ class Media3AudioEngineController(
     gateway.applyParametricEqState(state.sanitized())
   }
 
+  override fun setFallbackReplayGain(uriString: String, metadata: ReplayGainMetadata) {
+    if (metadata == ReplayGainMetadata.EMPTY) {
+      fallbackReplayGainByUri.remove(uriString)
+    } else {
+      fallbackReplayGainByUri[uriString] = metadata
+    }
+    val activeTrack = _playbackState.value.currentTrack
+    if (activeTrack != null && activeTrack.uriString == uriString) {
+      gateway.applyReplayGainMetadata(resolveReplayGainForTrack(activeTrack, parsedReplayGainForCurrentTrack))
+    }
+  }
+
   override fun setReplayGainMetadata(
     trackId: String,
     trackGainDb: Float?,
@@ -1240,8 +1259,9 @@ class Media3AudioEngineController(
         albumPeak = albumPeak?.takeIf { it.isFinite() && it > 0f },
       )
     explicitReplayGainByTrackId[trackId] = overrideMeta
-    if (_playbackState.value.currentTrack?.id == trackId) {
-      gateway.applyReplayGainMetadata(mergeReplayGain(parsedReplayGainForCurrentTrack, overrideMeta))
+    val activeTrack = _playbackState.value.currentTrack
+    if (activeTrack?.id == trackId) {
+      gateway.applyReplayGainMetadata(resolveReplayGainForTrack(activeTrack, parsedReplayGainForCurrentTrack))
     }
   }
 
@@ -1384,12 +1404,12 @@ class Media3AudioEngineController(
     trackId: String?,
     metadata: ReplayGainMetadata,
   ) {
-    val activeTrackId = _playbackState.value.currentTrack?.id ?: return
+    val activeTrack = _playbackState.value.currentTrack ?: return
+    val activeTrackId = activeTrack.id
     if (trackId != null && trackId != activeTrackId) return
 
     parsedReplayGainForCurrentTrack = mergeReplayGain(parsedReplayGainForCurrentTrack, metadata)
-    val explicit = explicitReplayGainByTrackId[activeTrackId]
-    gateway.applyReplayGainMetadata(mergeReplayGain(parsedReplayGainForCurrentTrack, explicit))
+    gateway.applyReplayGainMetadata(resolveReplayGainForTrack(activeTrack, parsedReplayGainForCurrentTrack))
   }
 
   override fun onCrossfadeTrackAdvanced(
@@ -1515,8 +1535,18 @@ class Media3AudioEngineController(
 
   private fun resetReplayGainForTrack(trackId: String?) {
     parsedReplayGainForCurrentTrack = ReplayGainMetadata.EMPTY
-    val overrideMeta = trackId?.let { explicitReplayGainByTrackId[it] } ?: ReplayGainMetadata.EMPTY
-    gateway.applyReplayGainMetadata(overrideMeta)
+    val track = trackId?.let { id -> _playbackState.value.queue.firstOrNull { it.id == id } }
+    gateway.applyReplayGainMetadata(resolveReplayGainForTrack(track, parsedReplayGainForCurrentTrack))
+  }
+
+  private fun resolveReplayGainForTrack(
+    track: AudioTrack?,
+    parsed: ReplayGainMetadata,
+  ): ReplayGainMetadata {
+    if (track == null) return ReplayGainMetadata.EMPTY
+    val fallback = fallbackReplayGainByUri[track.uriString] ?: ReplayGainMetadata.EMPTY
+    val explicit = explicitReplayGainByTrackId[track.id]
+    return mergeReplayGain(mergeReplayGain(fallback, parsed), explicit)
   }
 
   private fun AudioEngineGateway.clearReplayGainIfEmpty() {
@@ -1678,6 +1708,7 @@ internal class ServiceBindingAudioEngineGateway(
   private var pendingDspSettings: DspSettings? = null
   private var pendingEqState: EqualizerState? = null
   private var pendingPeqState: ParametricEqState? = null
+  private var pendingIsHeadphoneOrUsbDac: Boolean? = null
   private var pendingVolume: Int? = null
   private var pendingBalance: Int? = null
   private var pendingRepeatMode: RepeatMode? = null
@@ -1742,6 +1773,7 @@ internal class ServiceBindingAudioEngineGateway(
     pendingDspSettings?.let(gateway::applyDspSettings)
     pendingEqState?.let(gateway::applyEqualizerState)
     pendingPeqState?.let(gateway::applyParametricEqState)
+    pendingIsHeadphoneOrUsbDac?.let(gateway::applyOutputDeviceIsHeadphoneOrUsbDac)
     pendingVolume?.let(gateway::applyVolume)
     pendingBalance?.let(gateway::applyBalance)
     pendingRepeatMode?.let(gateway::setRepeatMode)
@@ -1858,6 +1890,11 @@ internal class ServiceBindingAudioEngineGateway(
   override fun applyParametricEqState(state: ParametricEqState) {
     pendingPeqState = state
     serviceDelegate?.applyParametricEqState(state)
+  }
+
+  override fun applyOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac: Boolean) {
+    pendingIsHeadphoneOrUsbDac = isHeadphoneOrUsbDac
+    serviceDelegate?.applyOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac)
   }
 
   override fun applyVolume(volume0To255: Int) {

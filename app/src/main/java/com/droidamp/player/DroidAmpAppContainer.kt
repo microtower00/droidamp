@@ -3,7 +3,11 @@ package com.droidamp.player
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.droidamp.player.audio.audiophile.AndroidMediaCodecLoudnessScanner
+import com.droidamp.player.audio.audiophile.LoudnessMetadataCache
+import com.droidamp.player.audio.audiophile.LoudnessScanCoordinator
 import com.droidamp.player.audio.audiophile.ParametricEqStore
+import com.droidamp.player.audio.audiophile.PcmTrackLoudnessScanner
 import com.droidamp.player.audio.service.DspPreferencesStore
 import com.droidamp.player.audio.service.Media3AudioEngineController
 import com.droidamp.player.domain.contract.AudioEngineController
@@ -119,6 +123,17 @@ class DroidAmpAppContainer private constructor(
     ParametricEqStore(
       gateway = FileByteStoreGateway(File(appContext.filesDir, "audiophile")),
     )
+  val loudnessMetadataCache: LoudnessMetadataCache =
+    LoudnessMetadataCache(
+      storage = FileLibraryCacheStorage(File(appContext.filesDir, "library_cache")),
+    )
+  val loudnessScanner: PcmTrackLoudnessScanner = AndroidMediaCodecLoudnessScanner(appContext)
+  val loudnessScanCoordinator: LoudnessScanCoordinator =
+    LoudnessScanCoordinator(
+      scope = appScope,
+      scanner = loudnessScanner,
+      cache = loudnessMetadataCache,
+    )
   val autoEqCatalogProvider: AutoEqCatalogProvider =
     AndroidAutoEqCatalogProvider(
       context = appContext,
@@ -148,6 +163,7 @@ class DroidAmpAppContainer private constructor(
       appPreferencesRepository = appPreferencesRepository,
       userEqPresetStore = userEqPresetStore,
       parametricEqStore = parametricEqStore,
+      loudnessScanCoordinator = loudnessScanCoordinator,
     )
 
   companion object {
@@ -172,6 +188,7 @@ class DroidAmpAppContainer private constructor(
       appPreferencesRepository: AppPreferencesRepository = InMemoryAppPreferencesRepository(),
       userEqPresetStore: UserEqPresetStore? = null,
       parametricEqStore: ParametricEqStore? = null,
+      loudnessScanCoordinator: LoudnessScanCoordinator? = null,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -192,6 +209,7 @@ class DroidAmpAppContainer private constructor(
             appPreferencesRepository = appPreferencesRepository,
             userEqPresetStore = userEqPresetStore,
             parametricEqStore = parametricEqStore,
+            loudnessScanCoordinator = loudnessScanCoordinator,
           ) as T
         }
       }

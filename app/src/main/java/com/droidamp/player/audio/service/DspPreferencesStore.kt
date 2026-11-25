@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.droidamp.player.domain.model.Bs2bPreset
 import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqualizerState
@@ -71,8 +72,15 @@ class DspPreferencesStore(
       prefs[KEY_DSP_CROSSFADE_SECONDS] = sanitized.crossfadeSeconds
       prefs[KEY_DSP_REPLAY_GAIN_MODE] = sanitized.replayGainMode.name
       prefs[KEY_DSP_REPLAY_GAIN_PREAMP_DB] = sanitized.replayGainPreampDb
+      prefs[KEY_DSP_REPLAY_GAIN_UNTAGGED_PREAMP_DB] = sanitized.replayGainUntaggedPreampDb
+      prefs[KEY_DSP_REPLAY_GAIN_PREVENT_CLIPPING] = sanitized.replayGainPreventClipping
+      prefs[KEY_DSP_SMART_QUEUE_SCAN_ENABLED] = sanitized.smartQueueLoudnessScanEnabled
       prefs[KEY_DSP_LIMITER_ENABLED] = sanitized.limiterEnabled
       prefs[KEY_DSP_OUTPUT_DITHER_MODE] = sanitized.outputDitherMode.name
+      prefs[KEY_DSP_BS2B_PRESET] = sanitized.bs2bPreset.name
+      prefs[KEY_DSP_BS2B_CUTOFF_HZ] = sanitized.bs2bCustomCutoffHz
+      prefs[KEY_DSP_BS2B_FEED_DB] = sanitized.bs2bCustomFeedDb
+      prefs[KEY_DSP_BS2B_HEADPHONES_ONLY] = sanitized.bs2bHeadphonesOnly
     }
   }
 
@@ -174,8 +182,15 @@ class DspPreferencesStore(
       prefs[KEY_DSP_CROSSFADE_SECONDS] = safeDsp.crossfadeSeconds
       prefs[KEY_DSP_REPLAY_GAIN_MODE] = safeDsp.replayGainMode.name
       prefs[KEY_DSP_REPLAY_GAIN_PREAMP_DB] = safeDsp.replayGainPreampDb
+      prefs[KEY_DSP_REPLAY_GAIN_UNTAGGED_PREAMP_DB] = safeDsp.replayGainUntaggedPreampDb
+      prefs[KEY_DSP_REPLAY_GAIN_PREVENT_CLIPPING] = safeDsp.replayGainPreventClipping
+      prefs[KEY_DSP_SMART_QUEUE_SCAN_ENABLED] = safeDsp.smartQueueLoudnessScanEnabled
       prefs[KEY_DSP_LIMITER_ENABLED] = safeDsp.limiterEnabled
       prefs[KEY_DSP_OUTPUT_DITHER_MODE] = safeDsp.outputDitherMode.name
+      prefs[KEY_DSP_BS2B_PRESET] = safeDsp.bs2bPreset.name
+      prefs[KEY_DSP_BS2B_CUTOFF_HZ] = safeDsp.bs2bCustomCutoffHz
+      prefs[KEY_DSP_BS2B_FEED_DB] = safeDsp.bs2bCustomFeedDb
+      prefs[KEY_DSP_BS2B_HEADPHONES_ONLY] = safeDsp.bs2bHeadphonesOnly
       prefs[KEY_EQ_ENABLED] = snapshot.equalizer.enabled
       prefs[KEY_EQ_AUTO_ENABLED] = snapshot.equalizer.autoEnabled
       prefs[KEY_EQ_PREAMP_DB] = safePreamp
@@ -220,16 +235,49 @@ class DspPreferencesStore(
       } else {
         0f
       }
+    val rgUntaggedPreampRaw = prefs[KEY_DSP_REPLAY_GAIN_UNTAGGED_PREAMP_DB] ?: DspSettings.DEFAULT_UNTAGGED_PREAMP_DB
+    val rgUntaggedPreamp =
+      if (rgUntaggedPreampRaw.isFinite()) {
+        rgUntaggedPreampRaw.coerceIn(
+          DspSettings.MIN_UNTAGGED_PREAMP_DB,
+          DspSettings.MAX_UNTAGGED_PREAMP_DB,
+        )
+      } else {
+        DspSettings.DEFAULT_UNTAGGED_PREAMP_DB
+      }
+    val rgPreventClipping = prefs[KEY_DSP_REPLAY_GAIN_PREVENT_CLIPPING] ?: true
+    val smartQueueScan = prefs[KEY_DSP_SMART_QUEUE_SCAN_ENABLED] ?: true
     val limiterEnabled = prefs[KEY_DSP_LIMITER_ENABLED] ?: false
     val ditherMode = parseEnumOrDefault(prefs[KEY_DSP_OUTPUT_DITHER_MODE], OutputDitherMode.AUTO_TPDF)
+    val bs2bPreset = parseEnumOrDefault(prefs[KEY_DSP_BS2B_PRESET], Bs2bPreset.OFF)
+    val bs2bCutoff =
+      (prefs[KEY_DSP_BS2B_CUTOFF_HZ] ?: DspSettings.DEFAULT_BS2B_CUTOFF_HZ).coerceIn(
+        DspSettings.MIN_BS2B_CUTOFF_HZ,
+        DspSettings.MAX_BS2B_CUTOFF_HZ,
+      )
+    val rawBs2bFeed = prefs[KEY_DSP_BS2B_FEED_DB] ?: DspSettings.DEFAULT_BS2B_FEED_DB
+    val bs2bFeed =
+      if (rawBs2bFeed.isFinite()) {
+        rawBs2bFeed.coerceIn(DspSettings.MIN_BS2B_FEED_DB, DspSettings.MAX_BS2B_FEED_DB)
+      } else {
+        DspSettings.DEFAULT_BS2B_FEED_DB
+      }
+    val bs2bHeadphonesOnly = prefs[KEY_DSP_BS2B_HEADPHONES_ONLY] ?: true
     val dspSettings =
       DspSettings(
         gaplessEnabled = gapless,
         crossfadeSeconds = crossfade,
         replayGainMode = rgMode,
         replayGainPreampDb = rgPreamp,
+        replayGainUntaggedPreampDb = rgUntaggedPreamp,
+        replayGainPreventClipping = rgPreventClipping,
+        smartQueueLoudnessScanEnabled = smartQueueScan,
         limiterEnabled = limiterEnabled,
         outputDitherMode = ditherMode,
+        bs2bPreset = bs2bPreset,
+        bs2bCustomCutoffHz = bs2bCutoff,
+        bs2bCustomFeedDb = bs2bFeed,
+        bs2bHeadphonesOnly = bs2bHeadphonesOnly,
       ).sanitized()
 
     val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
@@ -339,8 +387,15 @@ class DspPreferencesStore(
     private val KEY_DSP_CROSSFADE_SECONDS = intPreferencesKey("dsp_crossfade_seconds")
     private val KEY_DSP_REPLAY_GAIN_MODE = stringPreferencesKey("dsp_replay_gain_mode")
     private val KEY_DSP_REPLAY_GAIN_PREAMP_DB = floatPreferencesKey("dsp_replay_gain_preamp_db")
+    private val KEY_DSP_REPLAY_GAIN_UNTAGGED_PREAMP_DB = floatPreferencesKey("dsp_replay_gain_untagged_preamp_db")
+    private val KEY_DSP_REPLAY_GAIN_PREVENT_CLIPPING = booleanPreferencesKey("dsp_replay_gain_prevent_clipping")
+    private val KEY_DSP_SMART_QUEUE_SCAN_ENABLED = booleanPreferencesKey("dsp_smart_queue_scan_enabled")
     private val KEY_DSP_LIMITER_ENABLED = booleanPreferencesKey("dsp_limiter_enabled")
     private val KEY_DSP_OUTPUT_DITHER_MODE = stringPreferencesKey("dsp_output_dither_mode")
+    private val KEY_DSP_BS2B_PRESET = stringPreferencesKey("dsp_bs2b_preset")
+    private val KEY_DSP_BS2B_CUTOFF_HZ = intPreferencesKey("dsp_bs2b_cutoff_hz")
+    private val KEY_DSP_BS2B_FEED_DB = floatPreferencesKey("dsp_bs2b_feed_db")
+    private val KEY_DSP_BS2B_HEADPHONES_ONLY = booleanPreferencesKey("dsp_bs2b_headphones_only")
 
     private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
     private val KEY_EQ_AUTO_ENABLED = booleanPreferencesKey("eq_auto_enabled")

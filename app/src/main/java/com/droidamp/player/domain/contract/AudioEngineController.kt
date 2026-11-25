@@ -1,6 +1,7 @@
 package com.droidamp.player.domain.contract
 
 import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.service.AudioOutputDeviceInfo
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.DspSettings
@@ -79,6 +80,7 @@ interface AudioEngineController {
 
   fun setDspSettings(settings: DspSettings) {}
   fun setParametricEqState(state: ParametricEqState) {}
+  fun setFallbackReplayGain(uriString: String, metadata: ReplayGainMetadata) {}
 
   fun setReplayGainMetadata(
     trackId: String,

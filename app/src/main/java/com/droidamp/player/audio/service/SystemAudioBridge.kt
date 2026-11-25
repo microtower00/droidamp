@@ -56,6 +56,7 @@ interface SystemAudioBridge {
   interface OutputRouteListener {
     fun onAudioBecomingNoisy()
     fun onExternalOutputConnected()
+    fun onActiveOutputDeviceChanged(device: AudioOutputDeviceInfo) {}
   }
 
   val supportsSystemVolumeSync: Boolean
@@ -173,7 +174,11 @@ class AndroidSystemAudioBridge(
     val selected =
       sinks.maxByOrNull { sinkPriority(it.type) }?.let(::toDeviceInfo)
         ?: AudioOutputDeviceInfo.PHONE_SPEAKER
+    val changed = _activeOutputDevice.value != selected
     _activeOutputDevice.value = selected
+    if (changed) {
+      routeListener?.onActiveOutputDeviceChanged(selected)
+    }
   }
 
   private fun sinkPriority(deviceType: Int): Int =

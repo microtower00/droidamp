@@ -530,9 +530,9 @@ class Media3AudioEngineControllerTest {
     )
     assertEquals(0.251188f, chain.replayGainProcessor.currentEffectiveGain(), 0.01f)
 
-    // Transition to t1 cleanly resets ReplayGain to unity (1.0f) so t0's gain never leaks
+    // Transition to untagged t1 clears t0's -12 dB gain and applies default -4.0 dB untagged preamp (~0.631)
     controller.next()
-    assertEquals(1.0f, chain.replayGainProcessor.currentEffectiveGain(), 0.001f)
+    assertEquals(0.630957f, chain.replayGainProcessor.currentEffectiveGain(), 0.001f)
 
     // Live decoded Format updates current track telemetry
     gateway.gatewayListener?.onAudioFormatUpdated(

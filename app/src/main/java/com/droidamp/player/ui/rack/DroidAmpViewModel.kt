@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.audio.audiophile.AutoEqTxtCodec
 import com.droidamp.player.audio.audiophile.DeviceAudioBinding
+import com.droidamp.player.audio.audiophile.LoudnessScanCoordinator
+import com.droidamp.player.audio.audiophile.LoudnessScanProgress
 import com.droidamp.player.audio.audiophile.ParametricEqState
 import com.droidamp.player.audio.audiophile.ParametricEqStore
 import com.droidamp.player.audio.audiophile.PeqBand
@@ -22,6 +24,7 @@ import com.droidamp.player.domain.contract.Q2Codec
 import com.droidamp.player.domain.contract.WinampIniCodec
 import com.droidamp.player.domain.contract.WinampIniSnapshot
 import com.droidamp.player.domain.model.AudioTrack
+import com.droidamp.player.domain.model.Bs2bPreset
 import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqPreset
@@ -142,6 +145,7 @@ class DroidAmpViewModel(
   private val appPreferencesRepository: AppPreferencesRepository = InMemoryAppPreferencesRepository(),
   private val userEqPresetStore: UserEqPresetStore? = null,
   private val parametricEqStore: ParametricEqStore? = null,
+  private val loudnessScanCoordinator: LoudnessScanCoordinator? = null,
 ) : ViewModel() {
 
   private data class AutoEqTriggerKey(
@@ -192,6 +196,8 @@ class DroidAmpViewModel(
   val deviceAudioBindings: StateFlow<List<DeviceAudioBinding>> =
     parametricEqStore?.deviceBindings ?: _ephemeralDeviceBindings.asStateFlow()
   val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> = audioEngine.activeOutputDevice
+  val loudnessScanProgress: StateFlow<LoudnessScanProgress> =
+    loudnessScanCoordinator?.progress ?: MutableStateFlow(LoudnessScanProgress()).asStateFlow()
 
   private val _uiState = MutableStateFlow(RackUiState())
   val uiState: StateFlow<RackUiState> = _uiState.asStateFlow()
@@ -222,6 +228,7 @@ class DroidAmpViewModel(
     observeLinkedRootHydration()
     observeAutoEqMatching()
     observeDeviceAudioProfiles()
+    observeSmartQueueLoudnessScan()
   }
 
   private fun observeAppPreferences() {
@@ -697,6 +704,78 @@ class DroidAmpViewModel(
     audioEngine.setDspSettings(current.copy(replayGainPreampDb = db).sanitized())
   }
 
+  fun setReplayGainUntaggedPreampDb(db: Float) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(replayGainUntaggedPreampDb = db).sanitized())
+  }
+
+  fun setReplayGainPreventClipping(enabled: Boolean) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(replayGainPreventClipping = enabled).sanitized())
+  }
+
+  fun setSmartQueueLoudnessScanEnabled(enabled: Boolean) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(smartQueueLoudnessScanEnabled = enabled).sanitized())
+  }
+
+  fun setBs2bPreset(preset: Bs2bPreset) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(bs2bPreset = preset).sanitized())
+  }
+
+  fun setBs2bCustomParameters(
+    cutoffHz: Int,
+    feedDb: Float,
+  ) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(
+      current.copy(
+        bs2bPreset = Bs2bPreset.CUSTOM,
+        bs2bCustomCutoffHz = cutoffHz,
+        bs2bCustomFeedDb = feedDb,
+      ).sanitized(),
+    )
+  }
+
+  fun setBs2bHeadphonesOnly(enabled: Boolean) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(bs2bHeadphonesOnly = enabled).sanitized())
+  }
+
+  fun startLibraryLoudnessScan() {
+    val coordinator = loudnessScanCoordinator ?: return
+    if (!AudiophileFeatureFlags.ENABLE_EBU_R128_SCANNER) return
+    viewModelScope.launch {
+      val seenUris = HashSet<String>()
+      val allTracks = ArrayList<AudioTrack>()
+      val root = runCatching { musicRepository.browseFolder(null) }.getOrDefault(FolderContents.EMPTY)
+      for (t in root.tracks) {
+        if (seenUris.add(t.uriString)) allTracks.add(t)
+      }
+      for (folder in root.folders) {
+        val children = runCatching {
+          musicRepository.resolveFolderTracks(folder.uriString, recursive = true)
+        }.getOrDefault(emptyList())
+        for (t in children) {
+          if (seenUris.add(t.uriString)) allTracks.add(t)
+        }
+      }
+      coordinator.startLibraryScan(allTracks)
+    }
+  }
+
+  fun cancelLibraryLoudnessScan() {
+    loudnessScanCoordinator?.cancelScan()
+  }
+
+  fun clearLoudnessCache() {
+    loudnessScanCoordinator?.clearCache()
+    playbackState.value.currentTrack?.let { current ->
+      audioEngine.setFallbackReplayGain(current.uriString, com.droidamp.player.audio.dsp.ReplayGainMetadata.EMPTY)
+    }
+  }
+
   fun selectMusicSource(backend: StorageBackend) {
     viewModelScope.launch {
       musicRepository.setStorageBackend(backend)
@@ -1109,7 +1188,7 @@ class DroidAmpViewModel(
 
   fun bindCurrentDeviceToCurrentSetup(
     profileId: String? = parametricEqState.value.activeProfileId,
-    bs2bPresetName: String? = null,
+    bs2bPresetName: String? = audioEngine.dspSettings.value.bs2bPreset.name,
   ) {
     val dev = activeOutputDevice.value
     val resolvedProfileId = profileId ?: run {
@@ -1195,26 +1274,76 @@ class DroidAmpViewModel(
           parametricEqStore?.ensureLoaded()
           val device = audioEngine.activeOutputDevice.value
           val binding = deviceAudioBindings.value.firstOrNull { it.deviceKey == deviceKey } ?: return@collect
-          val targetProfileId = binding.peqProfileId ?: return@collect
-          if (!AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) return@collect
-          val matched = peqProfiles.value.firstOrNull { it.id == targetProfileId } ?: return@collect
-          val nextState =
-            ParametricEqState(
-              enabled = true,
-              activeProfileId = matched.id,
-              preampDb = matched.preampDb,
-              bands = matched.bands,
-            )
-          applyAndPersistPeqState(nextState)
-          val routeTag =
-            when (device.type) {
-              AudioOutputDeviceType.USB_DAC -> "USB"
-              AudioOutputDeviceType.BLUETOOTH -> "BT"
-              AudioOutputDeviceType.WIRED_HEADSET -> "HP"
-              else -> "OUT"
+          val notices = ArrayList<String>(2)
+
+          val targetProfileId = binding.peqProfileId
+          if (targetProfileId != null && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) {
+            val matched = peqProfiles.value.firstOrNull { it.id == targetProfileId }
+            if (matched != null) {
+              val nextState =
+                ParametricEqState(
+                  enabled = true,
+                  activeProfileId = matched.id,
+                  preampDb = matched.preampDb,
+                  bands = matched.bands,
+                )
+              applyAndPersistPeqState(nextState)
+              notices += "PEQ: ${matched.name.uppercase()}"
             }
-          showAutoEqFeedback("PEQ: ${matched.name.uppercase()} ($routeTag)")
+          }
+
+          val targetBs2bName = binding.bs2bPresetName
+          if (!targetBs2bName.isNullOrBlank() && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
+            val matchedBs2b = enumValues<Bs2bPreset>().firstOrNull { it.name == targetBs2bName }
+            if (matchedBs2b != null) {
+              setBs2bPreset(matchedBs2b)
+              notices += "BS2B: ${matchedBs2b.displayName.uppercase()}"
+            }
+          }
+
+          if (notices.isNotEmpty()) {
+            val routeTag =
+              when (device.type) {
+                AudioOutputDeviceType.USB_DAC -> "USB"
+                AudioOutputDeviceType.BLUETOOTH -> "BT"
+                AudioOutputDeviceType.WIRED_HEADSET -> "HP"
+                else -> "OUT"
+              }
+            showAutoEqFeedback("${notices.joinToString(" | ")} ($routeTag)")
+          }
         }
+    }
+  }
+
+  private fun observeSmartQueueLoudnessScan() {
+    val coordinator = loudnessScanCoordinator ?: return
+    if (!AudiophileFeatureFlags.ENABLE_EBU_R128_SCANNER) return
+
+    viewModelScope.launch {
+      combine(
+        playbackState.map { Triple(it.queue, it.currentIndex, it.currentTrack) }.distinctUntilChanged(),
+        dspSettings.map { it.replayGainMode to it.smartQueueLoudnessScanEnabled }.distinctUntilChanged(),
+      ) { (queue, currentIndex, currentTrack), (rgMode, smartEnabled) ->
+        Triple(queue, currentIndex, currentTrack) to (rgMode to smartEnabled)
+      }.collect { (queueSlice, settingsSlice) ->
+        val (queue, currentIndex, currentTrack) = queueSlice
+        val (rgMode, smartEnabled) = settingsSlice
+        if (currentTrack != null) {
+          audioEngine.setFallbackReplayGain(currentTrack.uriString, coordinator.lookupReplayGain(currentTrack))
+        }
+        coordinator.onQueueUpdated(
+          queueTracks = queue,
+          currentIndex = currentIndex,
+          replayGainMode = rgMode,
+          smartQueueScanEnabled = smartEnabled,
+        )
+      }
+    }
+
+    viewModelScope.launch {
+      coordinator.trackCachedEvents.collect { cachedEntry ->
+        audioEngine.setFallbackReplayGain(cachedEntry.uriString, cachedEntry.toReplayGainMetadata())
+      }
     }
   }
 

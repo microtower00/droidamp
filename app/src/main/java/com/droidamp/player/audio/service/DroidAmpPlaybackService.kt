@@ -93,6 +93,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private var currentLowLatencyAudioBuffer: Boolean = false
   private var currentHandleAudioBecomingNoisy: Boolean = true
   private var currentReplayGain: ReplayGainMetadata = ReplayGainMetadata.EMPTY
+  private var currentIsHeadphoneOrUsbDac: Boolean = false
 
   private var artworkJob: Job? = null
   @Volatile
@@ -947,6 +948,12 @@ class DroidAmpPlaybackService : MediaSessionService() {
       currentParametricEqState = state
       chain0.applyParametricEqState(state)
       chain1.applyParametricEqState(state)
+    }
+
+    override fun applyOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac: Boolean) {
+      currentIsHeadphoneOrUsbDac = isHeadphoneOrUsbDac
+      chain0.setOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac)
+      chain1.setOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac)
     }
 
     override fun applyVolume(volume0To255: Int) {

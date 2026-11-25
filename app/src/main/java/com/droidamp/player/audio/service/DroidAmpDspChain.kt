@@ -4,6 +4,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.audio.audiophile.Bs2bCrossfeedProcessor
 import com.droidamp.player.audio.audiophile.FloatPipelineNormalizerProcessor
 import com.droidamp.player.audio.audiophile.OutputDitherProcessor
 import com.droidamp.player.audio.audiophile.ParametricEqProcessor
@@ -32,11 +33,15 @@ class DroidAmpDspChain(
   val replayGainProcessor: ReplayGainProcessor = ReplayGainProcessor(),
   val parametricEqProcessor: ParametricEqProcessor = ParametricEqProcessor(),
   val eqProcessor: WinampTenBandEqProcessor = WinampTenBandEqProcessor(),
+  val bs2bCrossfeedProcessor: Bs2bCrossfeedProcessor = Bs2bCrossfeedProcessor(),
   val volumeBalanceProcessor: VolumeBalanceProcessor = VolumeBalanceProcessor(),
   val softKneeLimiterProcessor: SoftKneeLimiterProcessor = SoftKneeLimiterProcessor(),
   val visualizerTapProcessor: VisualizerTapProcessor = VisualizerTapProcessor(),
   val outputDitherProcessor: OutputDitherProcessor = OutputDitherProcessor(),
 ) {
+  @Volatile private var latestSettings: DspSettings = DspSettings()
+  @Volatile private var isHeadphoneOrUsbDacActive: Boolean = false
+
   init {
     visualizerTapProcessor.limiterGainReductionProvider = {
       softKneeLimiterProcessor.currentGainReductionDb
@@ -49,6 +54,7 @@ class DroidAmpDspChain(
       add(replayGainProcessor)
       if (AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) add(parametricEqProcessor)
       add(eqProcessor)
+      if (AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) add(bs2bCrossfeedProcessor)
       add(volumeBalanceProcessor)
       if (AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER) add(softKneeLimiterProcessor)
       add(visualizerTapProcessor)
@@ -59,20 +65,44 @@ class DroidAmpDspChain(
 
   fun setBitPerfectBypass(bypass: Boolean) {
     floatNormalizerProcessor.bitPerfectBypass = bypass
-    replayGainProcessor.bitPerfectBypass = bypass
+    replayGainProcessor.setBypassState(bitPerfectBypass = bypass)
     parametricEqProcessor.bitPerfectBypass = bypass
     eqProcessor.bitPerfectBypass = bypass
+    bs2bCrossfeedProcessor.setBypassState(bitPerfectBypass = bypass)
     volumeBalanceProcessor.bitPerfectBypass = bypass
     softKneeLimiterProcessor.bitPerfectBypass = bypass
     visualizerTapProcessor.bitPerfectBypass = bypass
     outputDitherProcessor.bitPerfectBypass = bypass
   }
 
+  fun setOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac: Boolean) {
+    isHeadphoneOrUsbDacActive = isHeadphoneOrUsbDac
+    updateBs2bRoutingBypass()
+  }
+
   fun applyDspSettings(settings: DspSettings) {
     val safe = settings.sanitized()
-    replayGainProcessor.setConfig(safe.replayGainMode, safe.replayGainPreampDb)
+    latestSettings = safe
+    replayGainProcessor.setConfig(
+      mode = safe.replayGainMode,
+      preampDb = safe.replayGainPreampDb,
+      untaggedPreampDb = safe.replayGainUntaggedPreampDb,
+      preventClipping = safe.replayGainPreventClipping,
+    )
+    bs2bCrossfeedProcessor.setConfig(
+      preset = safe.bs2bPreset,
+      customCutoffHz = safe.bs2bCustomCutoffHz,
+      customFeedDb = safe.bs2bCustomFeedDb,
+    )
+    updateBs2bRoutingBypass()
     softKneeLimiterProcessor.enabled = safe.limiterEnabled
     outputDitherProcessor.mode = safe.outputDitherMode
+  }
+
+  private fun updateBs2bRoutingBypass() {
+    bs2bCrossfeedProcessor.setRoutingBypass(
+      latestSettings.bs2bHeadphonesOnly && !isHeadphoneOrUsbDacActive,
+    )
   }
 
   fun applyParametricEqState(state: ParametricEqState) {

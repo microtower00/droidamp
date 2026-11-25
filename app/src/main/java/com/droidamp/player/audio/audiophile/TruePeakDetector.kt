@@ -50,6 +50,7 @@ class TruePeakDetector {
   private var rightHoldDb = TruePeakSnapshot.FLOOR_DB
   private var leftHoldTicks = 0
   private var rightHoldTicks = 0
+  private var sessionMaxTruePeakLinear = 0f
 
   private val stickyClipped = AtomicBoolean(false)
 
@@ -139,6 +140,40 @@ class TruePeakDetector {
     }
   }
 
+  fun processInterleavedFloatArray(
+    samples: FloatArray,
+    frameCount: Int,
+    channelCount: Int,
+  ) {
+    if (channelCount <= 0 || frameCount <= 0) return
+    val safeFrames = minOf(frameCount, samples.size / channelCount)
+    synchronized(stateLock) {
+      var pos = 0
+      for (f in 0 until safeFrames) {
+        val l = samples[pos]
+        val r =
+          when {
+            channelCount == 1 -> l
+            channelCount == 2 -> samples[pos + 1]
+            else -> {
+              var peakOther = samples[pos + 1]
+              for (ch in 2 until channelCount) {
+                if (abs(samples[pos + ch]) > abs(peakOther)) {
+                  peakOther = samples[pos + ch]
+                }
+              }
+              peakOther
+            }
+          }
+        pos += channelCount
+        accumulateFrameLocked(l, r)
+      }
+      commitAccumulatorsLocked()
+    }
+  }
+
+  fun maxObservedTruePeakLinear(): Float = synchronized(stateLock) { sessionMaxTruePeakLinear }
+
   fun readSnapshot(isPlaying: Boolean): TruePeakSnapshot =
     synchronized(stateLock) {
       val clipped = stickyClipped.get()
@@ -209,6 +244,10 @@ class TruePeakDetector {
 
     if (lPeak > leftInstantPeak) leftInstantPeak = lPeak
     if (rPeak > rightInstantPeak) rightInstantPeak = rPeak
+    val framePeak = maxOf(lPeak, rPeak)
+    if (framePeak > sessionMaxTruePeakLinear) {
+      sessionMaxTruePeakLinear = framePeak
+    }
     if (lPeak > 1.0f || rPeak > 1.0f) {
       stickyClipped.set(true)
     }
@@ -297,6 +336,7 @@ class TruePeakDetector {
     rightHoldDb = TruePeakSnapshot.FLOOR_DB
     leftHoldTicks = 0
     rightHoldTicks = 0
+    sessionMaxTruePeakLinear = 0f
   }
 
   companion object {
