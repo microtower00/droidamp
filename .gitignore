@@ -17,3 +17,5 @@ local.properties
 /The Doors - L.A. Woman.mp3
 /.agents/
 /*.wsz
+/benchmarks/latest.json
+/benchmarks/device_*.json

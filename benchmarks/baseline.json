@@ -1,0 +1,166 @@
+{
+  "mode": "full",
+  "jvm": "17.0.19",
+  "metrics": [
+    {
+      "id": "power.bg_idle_wakeups_10s",
+      "category": "Power & Wakeups",
+      "value": 0.0000,
+      "unit": "wakeups/10s",
+      "allocBytes": -1,
+      "lowerIsBetter": true,
+      "budget": 0.0000,
+      "notes": "Screen off/background playing, crossfade OFF"
+    },
+    {
+      "id": "power.bg_crossfade_wakeups_10s",
+      "category": "Power & Wakeups",
+      "value": 6.0000,
+      "unit": "wakeups/10s",
+      "allocBytes": -1,
+      "lowerIsBetter": true,
+      "budget": 10.0000,
+      "notes": "Screen off/background playing, crossfade 4s far from end"
+    },
+    {
+      "id": "power.deck_hidden_vis_polls_5s",
+      "category": "Power & Wakeups",
+      "value": 0.0000,
+      "unit": "polls/5s",
+      "allocBytes": -1,
+      "lowerIsBetter": true,
+      "budget": 0.0000,
+      "notes": "Foreground with Queue/Library sheet expanded over deck"
+    },
+    {
+      "id": "power.fg_vis_polls_1s",
+      "category": "Power & Wakeups",
+      "value": 62.0000,
+      "unit": "polls/s",
+      "allocBytes": -1,
+      "lowerIsBetter": true,
+      "budget": 65.0000,
+      "notes": "Active deck SPECTRUM polling cadence (~60 Hz target vs old 125 Hz)"
+    },
+    {
+      "id": "dsp.true_peak_fast_path_us",
+      "category": "Audio Render Thread DSP",
+      "value": 3.8536,
+      "unit": "us/buf",
+      "allocBytes": 0,
+      "lowerIsBetter": true,
+      "budget": 250.0000,
+      "notes": "1024 stereo float frames <0.65 peak, fast-path + lock-free accumulators"
+    },
+    {
+      "id": "dsp.true_peak_full_4x_us",
+      "category": "Audio Render Thread DSP",
+      "value": 105.7758,
+      "unit": "us/buf",
+      "allocBytes": 0,
+      "lowerIsBetter": true,
+      "budget": 1500.0000,
+      "notes": "1024 stereo float frames, 4x 48-tap polyphase FIR, lock-free loop"
+    },
+    {
+      "id": "dsp.geq_10band_3active_us",
+      "category": "Audio Render Thread DSP",
+      "value": 41.7181,
+      "unit": "us/buf",
+      "allocBytes": 0,
+      "lowerIsBetter": true,
+      "budget": 1000.0000,
+      "notes": "1024 stereo float frames, 3 of 10 bands active (steady-state loop)"
+    },
+    {
+      "id": "dsp.peq_10band_6active_us",
+      "category": "Audio Render Thread DSP",
+      "value": 61.9066,
+      "unit": "us/buf",
+      "allocBytes": 0,
+      "lowerIsBetter": true,
+      "budget": 1500.0000,
+      "notes": "1024 stereo float frames, 10 bands configured (6 active, 4 bypassed)"
+    },
+    {
+      "id": "dsp.full_audiophile_chain_us",
+      "category": "Audio Render Thread DSP",
+      "value": 165.2647,
+      "unit": "us/buf",
+      "allocBytes": 0,
+      "lowerIsBetter": true,
+      "budget": 4644.0000,
+      "notes": "Complete Float+RG+PEQ+GEQ+BS2B+Vol+Limiter+Tap+Dither chain (budget=20% of 23.22ms RT)"
+    },
+    {
+      "id": "vis.read_spectrum_us",
+      "category": "Visualizer Readout",
+      "value": 27.5991,
+      "unit": "us/frame",
+      "allocBytes": 600,
+      "lowerIsBetter": true,
+      "budget": 500.0000,
+      "notes": "2048-pt FFT + cached log-bin mapping + waveform + TruePeak read"
+    },
+    {
+      "id": "vis.read_oscilloscope_us",
+      "category": "Visualizer Readout",
+      "value": 1.8935,
+      "unit": "us/frame",
+      "allocBytes": 408,
+      "lowerIsBetter": true,
+      "budget": 200.0000,
+      "notes": "Time-domain waveform decimation + TruePeak read (FFT skipped)"
+    },
+    {
+      "id": "vis.read_vu_true_peak_us",
+      "category": "Visualizer Readout",
+      "value": 0.3373,
+      "unit": "us/frame",
+      "allocBytes": 112,
+      "lowerIsBetter": true,
+      "budget": 100.0000,
+      "notes": "TruePeak & RMS meter readout only (FFT & waveform skipped)"
+    },
+    {
+      "id": "io.loudness_scan_100tracks_writes",
+      "category": "Background EBU R128 I/O & Throughput",
+      "value": 7.0000,
+      "unit": "writes",
+      "allocBytes": -1,
+      "lowerIsBetter": true,
+      "budget": 7.0000,
+      "notes": "Flash sidecar rewrites across 100 scanned tracks (batched every 16 + final flush)"
+    },
+    {
+      "id": "io.loudness_scan_100tracks_kb",
+      "category": "Background EBU R128 I/O & Throughput",
+      "value": 25.4844,
+      "unit": "KB",
+      "allocBytes": 26096,
+      "lowerIsBetter": true,
+      "budget": 100.0000,
+      "notes": "Cumulative UTF-8 bytes flushed to flash sidecar across 100 scanned tracks"
+    },
+    {
+      "id": "dsp.ebu_r128_3min_track_ms",
+      "category": "Background EBU R128 I/O & Throughput",
+      "value": 925.8029,
+      "unit": "ms/3min",
+      "allocBytes": 95112,
+      "lowerIsBetter": true,
+      "budget": 2000.0000,
+      "notes": "EBU R128 K-weighting + gating + 4x TruePeak for 180s 44.1kHz stereo PCM16"
+    },
+    {
+      "id": "ui.format_duration_10k_us",
+      "category": "UI Row Micro-Cost",
+      "value": 3381.1240,
+      "unit": "us/10k",
+      "allocBytes": 144,
+      "lowerIsBetter": true,
+      "budget": 15000.0000,
+      "notes": "10,000 calls to formatWinampDuration + sampleRateKhzDisplay (zero Formatter/regex)"
+    }
+  ]
+}
