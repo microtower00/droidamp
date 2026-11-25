@@ -185,9 +185,31 @@ class AndroidSkinRepository internal constructor(
     val previewPalette: SkinMiniPreviewPalette = SkinMiniPreviewPalette.DEFAULT,
   )
 
-  private val decodedCache = ConcurrentHashMap<String, DroidAmpSkin>()
+  private val decodedCacheLock = Any()
+  private val decodedCache =
+    object : LinkedHashMap<String, DroidAmpSkin>(MAX_DECODED_SKIN_CACHE + 1, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DroidAmpSkin>): Boolean =
+        size > MAX_DECODED_SKIN_CACHE
+    }
   private val metadataCache = ConcurrentHashMap<String, CachedHeaderMeta>()
   private val stateMutex = Mutex()
+
+  internal fun decodedCacheSize(): Int = synchronized(decodedCacheLock) { decodedCache.size }
+
+  private fun getDecodedCache(skinId: String): DroidAmpSkin? =
+    synchronized(decodedCacheLock) { decodedCache[skinId] }
+
+  private fun putDecodedCache(skinId: String, skin: DroidAmpSkin) {
+    synchronized(decodedCacheLock) { decodedCache[skinId] = skin }
+  }
+
+  private fun removeDecodedCache(skinId: String) {
+    synchronized(decodedCacheLock) { decodedCache.remove(skinId) }
+  }
+
+  private fun clearDecodedCache() {
+    synchronized(decodedCacheLock) { decodedCache.clear() }
+  }
 
   private val _availableSkins = MutableStateFlow(listOf(BUILT_IN_ENTRY))
   override val availableSkins: StateFlow<List<SkinEntry>> = _availableSkins.asStateFlow()
@@ -451,7 +473,7 @@ class AndroidSkinRepository internal constructor(
       val deleted = storageGateway.deleteImportedSkin(fileName)
       if (!deleted) return@withContext false
 
-      decodedCache.remove(skinId)
+      removeDecodedCache(skinId)
       metadataCache.remove(skinId)
 
       if (skinId in _skinSettings.value.rawColorOverrideSkinIds) {
@@ -477,7 +499,7 @@ class AndroidSkinRepository internal constructor(
       stateMutex.withLock {
         if (_skinSettings.value.legacyRenderMode == mode) return@withLock
         _skinSettings.value = _skinSettings.value.copy(legacyRenderMode = mode)
-        decodedCache.clear()
+        clearDecodedCache()
         runCatching { preferencesStore.saveLegacyRenderMode(mode) }
         reloadActiveSkinInPlace()
       }
@@ -489,7 +511,7 @@ class AndroidSkinRepository internal constructor(
       stateMutex.withLock {
         if (_skinSettings.value.autoContrastGuard == enabled) return@withLock
         _skinSettings.value = _skinSettings.value.copy(autoContrastGuard = enabled)
-        decodedCache.clear()
+        clearDecodedCache()
         runCatching { preferencesStore.saveAutoContrastGuard(enabled) }
         reloadActiveSkinInPlace()
       }
@@ -503,7 +525,7 @@ class AndroidSkinRepository internal constructor(
         val updatedSet = if (useRawColors) curSet + skinId else curSet - skinId
         if (updatedSet == curSet) return@withLock
         _skinSettings.value = _skinSettings.value.copy(rawColorOverrideSkinIds = updatedSet)
-        decodedCache.remove(skinId)
+        removeDecodedCache(skinId)
         runCatching { preferencesStore.saveRawColorOverrideSkinIds(updatedSet) }
         if (_activeSkin.value.id == skinId) {
           reloadActiveSkinInPlace()
@@ -519,7 +541,7 @@ class AndroidSkinRepository internal constructor(
         deferredSafBootSkinId = null
         val discovered = scanSkins(lastLinkedRoots)
         _availableSkins.value = discovered
-        decodedCache.remove(skinId)
+        removeDecodedCache(skinId)
         val loaded = coldBootLoadSkin(skinId, discovered)
         if (loaded != null) {
           runCatching { preferencesStore.saveActiveSkinId(loaded.id) }
@@ -550,7 +572,7 @@ class AndroidSkinRepository internal constructor(
   private suspend fun reloadActiveSkinInPlace() {
     val activeId = _activeSkin.value.id
     if (activeId == ClassicDroidAmpSkin.id) return
-    decodedCache.remove(activeId)
+    removeDecodedCache(activeId)
     applySkinById(
       skinId = activeId,
       entries = _availableSkins.value,
@@ -607,7 +629,7 @@ class AndroidSkinRepository internal constructor(
 
     val loaded = decodeResult.getOrNull()
     return if (loaded != null) {
-      decodedCache[entry.id] = loaded
+      putDecodedCache(entry.id, loaded)
       _activeSkin.value = loaded
       loaded
     } else {
@@ -629,7 +651,7 @@ class AndroidSkinRepository internal constructor(
     val previousSkinId = _activeSkin.value.id
     val stored = storageGateway.writeImportedSkin(fileName, rawBytes)
     val id = "$IMPORTED_PREFIX${stored.fileName}"
-    decodedCache.remove(id)
+    removeDecodedCache(id)
     metadataCache.remove(id)
 
     val settings = _skinSettings.value
@@ -642,7 +664,7 @@ class AndroidSkinRepository internal constructor(
         contrastGuardEnabled = settings.isContrastGuardEffectiveFor(id),
         preserveCallerId = true,
       )
-    decodedCache[id] = decoded
+    putDecodedCache(id, decoded)
     metadataCache[id] =
       CachedHeaderMeta(
         displayName = decoded.displayName,
@@ -691,7 +713,7 @@ class AndroidSkinRepository internal constructor(
       _activeSkin.value = ClassicDroidAmpSkin
       return
     }
-    decodedCache[skinId]?.let { cached ->
+    getDecodedCache(skinId)?.let { cached ->
       _activeSkin.value = cached
       if (emitDiagnosticNotices) {
         emitDiagnosticNoticeIfNeeded(decoded = cached, previousSkinId = previousSkinId)
@@ -730,7 +752,7 @@ class AndroidSkinRepository internal constructor(
       }
 
     if (loaded != null) {
-      decodedCache[entry.id] = loaded
+      putDecodedCache(entry.id, loaded)
       _activeSkin.value = loaded
       if (emitDiagnosticNotices) {
         emitDiagnosticNoticeIfNeeded(decoded = loaded, previousSkinId = previousSkinId)
@@ -884,7 +906,7 @@ class AndroidSkinRepository internal constructor(
     if (bytes == null || !WszArchiveParser.hasZipMagic(bytes)) {
       return CachedHeaderMeta(displayName = fallbackName, author = "DroidAmp", origin = defaultOrigin)
     }
-    val archive = runCatching { WszArchiveParser.parse(bytes) }.getOrNull()
+    val archive = runCatching { WszArchiveParser.parseHeaderAndPreviewOnly(bytes) }.getOrNull()
       ?: return CachedHeaderMeta(displayName = fallbackName, author = "DroidAmp", origin = defaultOrigin)
     val preview = runCatching { loader.extractPreviewPalette(archive) }.getOrDefault(SkinMiniPreviewPalette.DEFAULT)
     val manifestJson = archive.manifestJson()
@@ -996,6 +1018,7 @@ class AndroidSkinRepository internal constructor(
     private const val SHOWCASE_PREFIX = "showcase:"
     private const val IMPORTED_PREFIX = "imported:"
     private const val SAF_PREFIX = "saf:"
+    private const val MAX_DECODED_SKIN_CACHE = 3
     private val WSZ_EXTENSION_REGEX = Regex("\\.wsz$", RegexOption.IGNORE_CASE)
 
     val BUILT_IN_ENTRY =

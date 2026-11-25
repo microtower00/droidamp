@@ -1184,7 +1184,7 @@ class DroidAmpBenchmarkSuite {
       unit = "us/wsz",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 50_000.0,
+      budget = 2_500.0,
       allocBudgetBytes = null,
       notes = "WszArchiveParser.parse full augmented .wsz (manifest + 8 BMPs + 12 PNGs + 6 ignored)",
     )
@@ -1198,8 +1198,7 @@ class DroidAmpBenchmarkSuite {
     val rounds = if (fullMode) 7 else 3
     val iters = if (fullMode) 40 else 10
     val (medianNs, medianAlloc) = measureLoop(warmup, rounds, iters) {
-      // Pre-Cycle 6 baseline uses WszArchiveParser.parse(zipBytes); Cycle 6 switches to parseHeaderAndPreviewOnly.
-      val archive = WszArchiveParser.parse(zipBytes)
+      val archive = WszArchiveParser.parseHeaderAndPreviewOnly(zipBytes)
       blackhole = (archive.entries.size + (archive.manifestRawBytes?.size ?: 0)).toDouble()
     }
     return BenchmarkResult(
@@ -1209,9 +1208,9 @@ class DroidAmpBenchmarkSuite {
       unit = "us/wsz",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 50_000.0,
+      budget = 2_000.0,
       allocBudgetBytes = null,
-      notes = "Skin browser preview header parse (full parse baseline -> preview-only in Cycle 6)",
+      notes = "Skin browser preview header parse (WszArchiveParser.parseHeaderAndPreviewOnly)",
     )
   }
 
@@ -1246,7 +1245,7 @@ class DroidAmpBenchmarkSuite {
       unit = "us/5k",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 200_000.0,
+      budget = 16_000.0,
       allocBudgetBytes = null,
       notes = "WinampPlaylistCodec encodeM3u8 + parseM3u round-trip ($trackCount tracks)",
     )
@@ -1283,7 +1282,7 @@ class DroidAmpBenchmarkSuite {
       unit = "us/5k",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 300_000.0,
+      budget = 20_000.0,
       allocBudgetBytes = null,
       notes = "WinampPlaylistCodec encodePls + parsePls round-trip ($trackCount tracks)",
     )
@@ -1334,7 +1333,7 @@ class DroidAmpBenchmarkSuite {
       unit = "us/lookup",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 25_000.0,
+      budget = 1_250.0,
       allocBudgetBytes = null,
       notes = "AutoEqMatcher hit + miss lookup across 200 rules",
     )
@@ -1382,7 +1381,7 @@ class DroidAmpBenchmarkSuite {
       unit = "us/parse",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 30_000.0,
+      budget = 1_350.0,
       allocBudgetBytes = null,
       notes = "AutoEqTxtCodec.parse + 200-bin headroom sweep (20 PEQ bands)",
     )

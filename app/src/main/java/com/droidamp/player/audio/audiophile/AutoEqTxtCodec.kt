@@ -35,6 +35,16 @@ object AutoEqTxtCodec {
   private val Q_REGEX =
     Regex("""\bq\s+([+-]?\d+(?:[.,]\d+)?)\b""", RegexOption.IGNORE_CASE)
 
+  private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+
+  private const val HEADROOM_SWEEP_BINS = 200
+  private val HEADROOM_SWEEP_FREQS_HZ =
+    DoubleArray(HEADROOM_SWEEP_BINS + 1) { i ->
+      val lnMin = ln(20.0)
+      val lnMax = ln(20_000.0)
+      exp(lnMin + (lnMax - lnMin) * (i.toDouble() / HEADROOM_SWEEP_BINS.toDouble()))
+    }
+
   private val TYPE_TOKENS =
     mapOf(
       "PK" to BiquadFilterType.PEAKING,
@@ -162,11 +172,8 @@ object AutoEqTxtCodec {
       }
 
     var maxPeakDb = 0.0
-    val bins = 200
-    val lnMin = ln(20.0)
-    val lnMax = ln(20_000.0)
-    for (i in 0..bins) {
-      val f = exp(lnMin + (lnMax - lnMin) * (i.toDouble() / bins.toDouble()))
+    for (i in HEADROOM_SWEEP_FREQS_HZ.indices) {
+      val f = HEADROOM_SWEEP_FREQS_HZ[i]
       var sumDb = 0.0
       for (c in designCoeffs) {
         sumDb += BiquadFilter.magnitudeDbAt(c, f, sampleRateHz)
@@ -181,25 +188,40 @@ object AutoEqTxtCodec {
 
   private fun parseFilterBody(rawBody: String): PeqBand? {
     val body = rawBody.trim()
-    val tokens = body.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) return null
+    val len = body.length
+    if (len == 0) return null
 
-    var cursor = 0
+    var p = 0
+    while (p < len && body[p].isWhitespace()) p++
+    if (p >= len) return null
+    val tok0Start = p
+    while (p < len && !body[p].isWhitespace()) p++
+    val tok0End = p
+
+    var typeStart = tok0Start
+    var typeEnd = tok0End
     val enabled =
-      when (tokens[cursor].uppercase(Locale.US)) {
-        "ON" -> {
-          cursor++
+      when {
+        tok0End - tok0Start == 2 && body.regionMatches(tok0Start, "ON", 0, 2, ignoreCase = true) -> {
+          while (p < len && body[p].isWhitespace()) p++
+          if (p >= len) return null
+          typeStart = p
+          while (p < len && !body[p].isWhitespace()) p++
+          typeEnd = p
           true
         }
-        "OFF" -> {
-          cursor++
+        tok0End - tok0Start == 3 && body.regionMatches(tok0Start, "OFF", 0, 3, ignoreCase = true) -> {
+          while (p < len && body[p].isWhitespace()) p++
+          if (p >= len) return null
+          typeStart = p
+          while (p < len && !body[p].isWhitespace()) p++
+          typeEnd = p
           false
         }
         else -> true
       }
-    if (cursor >= tokens.size) return null
 
-    val typeToken = tokens[cursor].uppercase(Locale.US)
+    val typeToken = body.substring(typeStart, typeEnd).uppercase(Locale.US)
     val filterType = TYPE_TOKENS[typeToken] ?: return null
 
     val freqHz = FC_REGEX.find(body)?.groupValues?.get(1)?.let(::parseFloatDecimal)?.toDouble() ?: return null
@@ -216,7 +238,8 @@ object AutoEqTxtCodec {
   }
 
   private fun parseFloatDecimal(raw: String): Float? {
-    val normalized = raw.trim().replace(',', '.')
+    val trimmed = raw.trim()
+    val normalized = if (',' in trimmed) trimmed.replace(',', '.') else trimmed
     val value = normalized.toFloatOrNull() ?: return null
     return value.takeIf { it.isFinite() }
   }
@@ -224,7 +247,7 @@ object AutoEqTxtCodec {
   fun generateProfileId(name: String): String {
     val slug =
       name.trim().lowercase(Locale.ROOT)
-        .replace(Regex("[^a-z0-9]+"), "_")
+        .replace(NON_ALNUM_REGEX, "_")
         .trim('_')
         .ifEmpty { "peq" }
     return "peq_$slug"

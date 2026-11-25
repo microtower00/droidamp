@@ -6,72 +6,134 @@ import java.util.TreeMap
 
 class WinampPlaylistCodec : PlaylistFileCodec {
   override fun parseM3u(content: String): List<String> {
-    val cleaned = content.removePrefix("\uFEFF")
-    val entries = mutableListOf<String>()
-    for (rawLine in cleaned.lineSequence()) {
-      val line = rawLine.trim()
-      if (line.isEmpty() || line.startsWith('#')) continue
-      entries.add(line.replace('\\', '/'))
+    val len = content.length
+    var pos = if (len > 0 && content[0] == '\uFEFF') 1 else 0
+    val entries = ArrayList<String>((len / 48).coerceAtLeast(16))
+
+    while (pos < len) {
+      val lineStart = pos
+      var lineEnd = pos
+      while (lineEnd < len && content[lineEnd] != '\n' && content[lineEnd] != '\r') {
+        lineEnd++
+      }
+      pos = lineEnd
+      if (pos < len && content[pos] == '\r') pos++
+      if (pos < len && content[pos] == '\n') pos++
+
+      var s = lineStart
+      var e = lineEnd
+      while (s < e && content[s].isWhitespace()) s++
+      while (e > s && content[e - 1].isWhitespace()) e--
+      if (s >= e || content[s] == '#') continue
+
+      entries.add(sliceReplaceBackslash(content, s, e))
     }
     return entries
   }
 
   override fun encodeM3u8(tracks: List<AudioTrack>): String =
-    buildString {
+    buildString((tracks.size * 96 + 16).coerceAtLeast(32)) {
       append("#EXTM3U\n")
-      for (track in tracks) {
+      for (i in tracks.indices) {
+        val track = tracks[i]
         val durationSec = if (track.durationMs >= 0L) track.durationMs / 1000L else -1L
-        val title = sanitizePlaylistTitle(track.displayLabel)
-        val entry = trackEntry(track)
-        append("#EXTINF:$durationSec,$title\n")
-        append("$entry\n")
+        append("#EXTINF:").append(durationSec).append(',')
+        appendSanitizedTitle(this, track.displayLabel)
+        append('\n')
+        appendTrackEntry(this, track)
+        append('\n')
       }
     }
 
   override fun parsePls(content: String): List<String> {
-    val cleaned = content.removePrefix("\uFEFF")
-    val sortedEntries = TreeMap<Int, String>()
+    val len = content.length
+    var pos = if (len > 0 && content[0] == '\uFEFF') 1 else 0
+    val sequential = ArrayList<String>((len / 96).coerceAtLeast(16))
+    var sparseMap: TreeMap<Int, String>? = null
     var seenSectionHeader = false
     var inPlaylistSection = false
 
-    for (rawLine in cleaned.lineSequence()) {
-      val line = rawLine.trim()
-      if (line.isEmpty() || line.startsWith(';') || line.startsWith('#')) continue
+    while (pos < len) {
+      val lineStart = pos
+      var lineEnd = pos
+      while (lineEnd < len && content[lineEnd] != '\n' && content[lineEnd] != '\r') {
+        lineEnd++
+      }
+      pos = lineEnd
+      if (pos < len && content[pos] == '\r') pos++
+      if (pos < len && content[pos] == '\n') pos++
 
-      if (line.startsWith('[') && line.endsWith(']')) {
+      var s = lineStart
+      var e = lineEnd
+      while (s < e && content[s].isWhitespace()) s++
+      while (e > s && content[e - 1].isWhitespace()) e--
+      if (s >= e || content[s] == ';' || content[s] == '#') continue
+
+      if (content[s] == '[' && content[e - 1] == ']') {
         seenSectionHeader = true
-        val section = line.substring(1, line.length - 1).trim()
-        inPlaylistSection = section.equals("playlist", ignoreCase = true)
+        var secStart = s + 1
+        var secEnd = e - 1
+        while (secStart < secEnd && content[secStart].isWhitespace()) secStart++
+        while (secEnd > secStart && content[secEnd - 1].isWhitespace()) secEnd--
+        inPlaylistSection =
+          (secEnd - secStart) == 8 && content.regionMatches(secStart, "playlist", 0, 8, ignoreCase = true)
         continue
       }
 
       if (seenSectionHeader && !inPlaylistSection) continue
 
-      val match = PLS_FILE_LINE_REGEX.matchEntire(line) ?: continue
-      val entryNumber = match.groupValues[1].toIntOrNull() ?: continue
-      if (entryNumber < 1) continue
-      val entryPath = match.groupValues[2].trim().replace('\\', '/')
-      if (entryPath.isNotEmpty()) {
-        sortedEntries[entryNumber] = entryPath
+      if (e - s < 6 || !content.regionMatches(s, "file", 0, 4, ignoreCase = true)) continue
+      var cursor = s + 4
+      val digitsStart = cursor
+      while (cursor < e && content[cursor] in '0'..'9') cursor++
+      if (cursor == digitsStart) continue
+      val entryNumber = parsePositiveIntOrNull(content, digitsStart, cursor) ?: continue
+
+      while (cursor < e && content[cursor].isWhitespace()) cursor++
+      if (cursor >= e || content[cursor] != '=') continue
+      cursor++
+      while (cursor < e && content[cursor].isWhitespace()) cursor++
+      val valStart = cursor
+      val valEnd = e
+      if (valStart >= valEnd) continue
+
+      val entryPath = sliceReplaceBackslash(content, valStart, valEnd)
+      val map = sparseMap
+      if (map != null) {
+        map[entryNumber] = entryPath
+      } else if (entryNumber == sequential.size + 1) {
+        sequential.add(entryPath)
+      } else if (entryNumber <= sequential.size) {
+        sequential[entryNumber - 1] = entryPath
+      } else {
+        val promoted = TreeMap<Int, String>()
+        for (idx in sequential.indices) {
+          promoted[idx + 1] = sequential[idx]
+        }
+        promoted[entryNumber] = entryPath
+        sparseMap = promoted
       }
     }
 
-    return sortedEntries.values.toList()
+    return sparseMap?.values?.toList() ?: sequential
   }
 
   override fun encodePls(tracks: List<AudioTrack>): String =
-    buildString {
+    buildString((tracks.size * 128 + 48).coerceAtLeast(64)) {
       append("[playlist]\n")
-      tracks.forEachIndexed { index, track ->
+      for (index in tracks.indices) {
+        val track = tracks[index]
         val n = index + 1
         val durationSec = if (track.durationMs >= 0L) track.durationMs / 1000L else -1L
-        val title = sanitizePlaylistTitle(track.displayLabel)
-        val entry = trackEntry(track)
-        append("File$n=$entry\n")
-        append("Title$n=$title\n")
-        append("Length$n=$durationSec\n")
+        append("File").append(n).append('=')
+        appendTrackEntry(this, track)
+        append('\n')
+        append("Title").append(n).append('=')
+        appendSanitizedTitle(this, track.displayLabel)
+        append('\n')
+        append("Length").append(n).append('=').append(durationSec).append('\n')
       }
-      append("NumberOfEntries=${tracks.size}\n")
+      append("NumberOfEntries=").append(tracks.size).append('\n')
       append("Version=2\n")
     }
 
@@ -189,26 +251,137 @@ class WinampPlaylistCodec : PlaylistFileCodec {
     }
   }
 
-  private fun trackEntry(track: AudioTrack): String {
-    val trimmedUri = sanitizePlaylistPath(track.uriString)
-    if (trimmedUri.isNotEmpty()) return trimmedUri
-    val rawFolder = sanitizePlaylistPath(track.folderPath)
-    val file = sanitizePlaylistPath(track.fileName).trimStart('/')
-    if (rawFolder.startsWith('/') && rawFolder.trim('/').isEmpty()) {
-      return if (file.isEmpty()) "/" else "/$file"
+  private fun sliceReplaceBackslash(
+    content: String,
+    start: Int,
+    end: Int,
+  ): String {
+    var hasBackslash = false
+    for (i in start until end) {
+      if (content[i] == '\\') {
+        hasBackslash = true
+        break
+      }
     }
-    val folder = rawFolder.trimEnd('/')
-    return listOf(folder, file).filter { it.isNotEmpty() }.joinToString("/")
+    if (!hasBackslash) return content.substring(start, end)
+    val sb = StringBuilder(end - start)
+    for (i in start until end) {
+      val ch = content[i]
+      sb.append(if (ch == '\\') '/' else ch)
+    }
+    return sb.toString()
   }
 
-  private fun sanitizePlaylistPath(raw: String): String =
-    raw.replace("\r", "").replace("\n", "").trim().replace('\\', '/')
+  private fun parsePositiveIntOrNull(
+    raw: String,
+    start: Int,
+    end: Int,
+  ): Int? {
+    if (start >= end) return null
+    if (end - start > 9) {
+      return raw.substring(start, end).toIntOrNull()?.takeIf { it >= 1 }
+    }
+    var value = 0
+    for (i in start until end) {
+      value = value * 10 + (raw[i] - '0')
+    }
+    return if (value >= 1) value else null
+  }
 
-  private fun sanitizePlaylistTitle(raw: String): String =
-    raw.replace("\r", " ")
-      .replace("\n", " ")
-      .replace(MULTI_SPACE_REGEX, " ")
-      .trim()
+  private fun appendTrackEntry(
+    out: StringBuilder,
+    track: AudioTrack,
+  ) {
+    val startIdx = out.length
+    appendSanitizedPath(out, track.uriString)
+    if (out.length > startIdx) return
+
+    val folderStart = out.length
+    appendSanitizedPath(out, track.folderPath)
+    val folderLen = out.length - folderStart
+    val isOnlySlash =
+      folderLen > 0 && out[folderStart] == '/' &&
+        (folderStart until out.length).all { out[it] == '/' }
+    if (isOnlySlash) {
+      out.setLength(folderStart)
+      out.append('/')
+      appendSanitizedPathTrimStartSlash(out, track.fileName)
+      return
+    }
+    while (out.length > folderStart && out[out.length - 1] == '/') {
+      out.setLength(out.length - 1)
+    }
+    val cleanFolderLen = out.length - folderStart
+    val fileStart = out.length
+    appendSanitizedPathTrimStartSlash(out, track.fileName)
+    val fileLen = out.length - fileStart
+    if (cleanFolderLen > 0 && fileLen > 0) {
+      out.insert(fileStart, '/')
+    }
+  }
+
+  private fun appendSanitizedPath(
+    out: StringBuilder,
+    raw: String,
+  ) {
+    val len = raw.length
+    var s = 0
+    while (s < len && (raw[s] == '\r' || raw[s] == '\n' || raw[s].isWhitespace())) s++
+    var e = len
+    while (e > s && (raw[e - 1] == '\r' || raw[e - 1] == '\n' || raw[e - 1].isWhitespace())) e--
+    for (i in s until e) {
+      val ch = raw[i]
+      if (ch != '\r' && ch != '\n') {
+        out.append(if (ch == '\\') '/' else ch)
+      }
+    }
+  }
+
+  private fun appendSanitizedPathTrimStartSlash(
+    out: StringBuilder,
+    raw: String,
+  ) {
+    val startIdx = out.length
+    appendSanitizedPath(out, raw)
+    var leadingSlashes = 0
+    while (startIdx + leadingSlashes < out.length && out[startIdx + leadingSlashes] == '/') {
+      leadingSlashes++
+    }
+    if (leadingSlashes > 0) {
+      out.delete(startIdx, startIdx + leadingSlashes)
+    }
+  }
+
+  private fun appendSanitizedTitle(
+    out: StringBuilder,
+    raw: String,
+  ) {
+    val startIdx = out.length
+    var prevSpace = true
+    for (i in raw.indices) {
+      val ch = raw[i]
+      val mapped = if (ch == '\r' || ch == '\n') ' ' else ch
+      if (mapped == ' ') {
+        if (!prevSpace) {
+          out.append(' ')
+          prevSpace = true
+        }
+      } else {
+        prevSpace = false
+        out.append(mapped)
+      }
+    }
+    while (out.length > startIdx && out[out.length - 1].isWhitespace()) {
+      out.setLength(out.length - 1)
+    }
+    var trimStart = 0
+    while (startIdx + trimStart < out.length && out[startIdx + trimStart].isWhitespace()) {
+      trimStart++
+    }
+    if (trimStart > 0) {
+      out.delete(startIdx, startIdx + trimStart)
+    }
+  }
 
   private fun collapseSegments(path: String, clampAtRoot: Boolean): String =
     collapseSegmentList(path.split('/'), clampAtRoot).joinToString("/")
@@ -232,11 +405,9 @@ class WinampPlaylistCodec : PlaylistFileCodec {
   }
 
   private companion object {
-    val PLS_FILE_LINE_REGEX = Regex("^file(\\d+)\\s*=\\s*(.*)$", RegexOption.IGNORE_CASE)
     val URI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")
     val WINDOWS_DRIVE_ABS_REGEX = Regex("^[a-zA-Z]:/.*")
     val WINDOWS_DRIVE_BASE_REGEX = Regex("^[a-zA-Z]:(?:/.*)?$")
     val SAF_SEGMENT_SPLIT_REGEX = Regex("/|%2[fF]")
-    val MULTI_SPACE_REGEX = Regex(" {2,}")
   }
 }
