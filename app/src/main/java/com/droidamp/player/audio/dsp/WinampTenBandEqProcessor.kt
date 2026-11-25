@@ -49,6 +49,9 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
   var bitPerfectBypass: Boolean = false
 
   @Volatile
+  var abTrueBypass: Boolean = false
+
+  @Volatile
   private var activeSnapshot: EqSnapshot = EqSnapshot.BYPASS
 
   // Owned exclusively by the audio render thread (or lifecycle methods when pipeline is idle).
@@ -139,7 +142,7 @@ class WinampTenBandEqProcessor : BaseAudioProcessor() {
     val encoding = inputAudioFormat.encoding
     val channels = inputAudioFormat.channelCount
 
-    if (!snapshot.enabled || snapshot.isUnity) {
+    if (!snapshot.enabled || snapshot.isUnity || abTrueBypass) {
       wasBypassed = true
       snapCurrentCoeffsTo(snapshot)
       copyPassThrough(inputBuffer, remaining, encoding)

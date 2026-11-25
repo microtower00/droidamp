@@ -40,7 +40,10 @@ class DroidAmpDspChain(
   val outputDitherProcessor: OutputDitherProcessor = OutputDitherProcessor(),
 ) {
   @Volatile private var latestSettings: DspSettings = DspSettings()
+  @Volatile private var latestEqState: EqualizerState = EqualizerState()
+  @Volatile private var latestPeqState: ParametricEqState = ParametricEqState()
   @Volatile private var isHeadphoneOrUsbDacActive: Boolean = false
+  @Volatile private var bitPerfectActive: Boolean = false
 
   init {
     visualizerTapProcessor.limiterGainReductionProvider = {
@@ -64,6 +67,7 @@ class DroidAmpDspChain(
     }.toTypedArray()
 
   fun setBitPerfectBypass(bypass: Boolean) {
+    bitPerfectActive = bypass
     floatNormalizerProcessor.bitPerfectBypass = bypass
     replayGainProcessor.setBypassState(bitPerfectBypass = bypass)
     parametricEqProcessor.bitPerfectBypass = bypass
@@ -73,6 +77,7 @@ class DroidAmpDspChain(
     softKneeLimiterProcessor.bitPerfectBypass = bypass
     visualizerTapProcessor.bitPerfectBypass = bypass
     outputDitherProcessor.bitPerfectBypass = bypass
+    updateAbBypassAndCompensation()
   }
 
   fun setOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac: Boolean) {
@@ -97,6 +102,7 @@ class DroidAmpDspChain(
     updateBs2bRoutingBypass()
     softKneeLimiterProcessor.enabled = safe.limiterEnabled
     outputDitherProcessor.mode = safe.outputDitherMode
+    updateAbBypassAndCompensation()
   }
 
   private fun updateBs2bRoutingBypass() {
@@ -105,12 +111,42 @@ class DroidAmpDspChain(
     )
   }
 
+  private fun updateAbBypassAndCompensation() {
+    val abBypass = latestSettings.abTrueBypassEnabled && !bitPerfectActive
+    eqProcessor.abTrueBypass = abBypass
+    parametricEqProcessor.abTrueBypass = abBypass
+    bs2bCrossfeedProcessor.setBypassState(abTrueBypass = abBypass)
+    softKneeLimiterProcessor.abTrueBypass = abBypass
+    replayGainProcessor.setBypassState(
+      abTrueBypass = abBypass,
+      abBypassLoudnessMatched = latestSettings.abBypassLoudnessMatched,
+    )
+    val compDb =
+      if (abBypass && latestSettings.abBypassLoudnessMatched) {
+        val eqPre = if (latestEqState.enabled) latestEqState.preampDb else 0f
+        val peqPre =
+          if (latestPeqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) {
+            latestPeqState.preampDb
+          } else {
+            0f
+          }
+        (eqPre + peqPre).coerceIn(-24f, 12f)
+      } else {
+        0f
+      }
+    volumeBalanceProcessor.setAbCompensationDb(compDb)
+  }
+
   fun applyParametricEqState(state: ParametricEqState) {
+    latestPeqState = state
     parametricEqProcessor.updateState(state)
+    updateAbBypassAndCompensation()
   }
 
   fun applyEqualizerState(state: EqualizerState) {
+    latestEqState = state
     eqProcessor.updateEqualizerState(state)
+    updateAbBypassAndCompensation()
   }
 
   fun setVolume(volume0To255: Int) {

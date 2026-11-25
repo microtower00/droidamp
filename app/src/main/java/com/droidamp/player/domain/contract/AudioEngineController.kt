@@ -1,6 +1,7 @@
 package com.droidamp.player.domain.contract
 
 import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.service.AudioOutputDeviceInfo
 import com.droidamp.player.domain.model.AudioTrack
@@ -29,6 +30,8 @@ private val DefaultPlaybackRecoveryNoticeFlow: StateFlow<PlaybackRecoveryNotice?
   MutableStateFlow<PlaybackRecoveryNotice?>(null).asStateFlow()
 private val DefaultOutputDeviceFlow: StateFlow<AudioOutputDeviceInfo> =
   MutableStateFlow(AudioOutputDeviceInfo.PHONE_SPEAKER).asStateFlow()
+private val DefaultUsbDacRouteStatusFlow: StateFlow<UsbDacRouteStatus> =
+  MutableStateFlow(UsbDacRouteStatus()).asStateFlow()
 
 interface AudioEngineController {
   val playbackState: StateFlow<PlaybackState>
@@ -39,6 +42,8 @@ interface AudioEngineController {
     get() = DefaultPlaybackRecoveryNoticeFlow
   val activeOutputDevice: StateFlow<AudioOutputDeviceInfo>
     get() = DefaultOutputDeviceFlow
+  val usbDacRouteStatus: StateFlow<UsbDacRouteStatus>
+    get() = DefaultUsbDacRouteStatusFlow
 
   fun play()
   fun pause()

@@ -11,6 +11,9 @@ import com.droidamp.player.audio.audiophile.ParametricEqState
 import com.droidamp.player.audio.audiophile.ParametricEqStore
 import com.droidamp.player.audio.audiophile.PeqBand
 import com.droidamp.player.audio.audiophile.PeqProfile
+import com.droidamp.player.audio.audiophile.SignalPathSnapshot
+import com.droidamp.player.audio.audiophile.SignalPathTelemetry
+import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.service.AudioOutputDeviceInfo
 import com.droidamp.player.audio.service.AudioOutputDeviceType
 import com.droidamp.player.domain.contract.AudioEngineController
@@ -34,6 +37,7 @@ import com.droidamp.player.domain.model.LibraryScanState
 import com.droidamp.player.domain.model.LibraryTab
 import com.droidamp.player.domain.model.LibraryViewLevel
 import com.droidamp.player.domain.model.ManagedSafFolder
+import com.droidamp.player.domain.model.OutputDitherMode
 import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.PlaylistExportFormat
 import com.droidamp.player.domain.model.PlaylistSortOrder
@@ -43,6 +47,7 @@ import com.droidamp.player.domain.model.SavedPlaylistEntry
 import com.droidamp.player.domain.model.SheetMode
 import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.domain.model.TimeDisplayMode
+import com.droidamp.player.domain.model.UsbDacOutputMode
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.WinampEqSpec
 import com.droidamp.player.interop.AutoEqMatcher
@@ -196,8 +201,39 @@ class DroidAmpViewModel(
   val deviceAudioBindings: StateFlow<List<DeviceAudioBinding>> =
     parametricEqStore?.deviceBindings ?: _ephemeralDeviceBindings.asStateFlow()
   val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> = audioEngine.activeOutputDevice
+  val usbDacRouteStatus: StateFlow<UsbDacRouteStatus> = audioEngine.usbDacRouteStatus
   val loudnessScanProgress: StateFlow<LoudnessScanProgress> =
     loudnessScanCoordinator?.progress ?: MutableStateFlow(LoudnessScanProgress()).asStateFlow()
+
+  val signalPathSnapshot: StateFlow<SignalPathSnapshot> =
+    combine(
+      playbackState,
+      dspSettings,
+      parametricEqState,
+      activeOutputDevice,
+      usbDacRouteStatus,
+    ) { pb, dsp, peq, dev, dac ->
+      SignalPathTelemetry.buildSnapshot(
+        track = pb.currentTrack,
+        dspSettings = dsp,
+        equalizerState = pb.equalizer,
+        parametricEqState = peq,
+        outputDevice = dev,
+        usbDacRouteStatus = dac,
+      )
+    }.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue =
+        SignalPathTelemetry.buildSnapshot(
+          track = playbackState.value.currentTrack,
+          dspSettings = dspSettings.value,
+          equalizerState = playbackState.value.equalizer,
+          parametricEqState = parametricEqState.value,
+          outputDevice = activeOutputDevice.value,
+          usbDacRouteStatus = usbDacRouteStatus.value,
+        ),
+    )
 
   private val _uiState = MutableStateFlow(RackUiState())
   val uiState: StateFlow<RackUiState> = _uiState.asStateFlow()
@@ -741,6 +777,31 @@ class DroidAmpViewModel(
   fun setBs2bHeadphonesOnly(enabled: Boolean) {
     val current = audioEngine.dspSettings.value
     audioEngine.setDspSettings(current.copy(bs2bHeadphonesOnly = enabled).sanitized())
+  }
+
+  fun setLimiterEnabled(enabled: Boolean) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(limiterEnabled = enabled).sanitized())
+  }
+
+  fun setOutputDitherMode(mode: OutputDitherMode) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(outputDitherMode = mode).sanitized())
+  }
+
+  fun setUsbDacOutputMode(mode: UsbDacOutputMode) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(usbDacOutputMode = mode).sanitized())
+  }
+
+  fun setAbTrueBypassEnabled(enabled: Boolean) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(abTrueBypassEnabled = enabled).sanitized())
+  }
+
+  fun setAbBypassLoudnessMatched(matched: Boolean) {
+    val current = audioEngine.dspSettings.value
+    audioEngine.setDspSettings(current.copy(abBypassLoudnessMatched = matched).sanitized())
   }
 
   fun startLibraryLoudnessScan() {

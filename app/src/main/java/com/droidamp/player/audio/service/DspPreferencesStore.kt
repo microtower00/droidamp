@@ -22,6 +22,7 @@ import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.ReplayGainMode
 import com.droidamp.player.domain.model.TimeDisplayMode
+import com.droidamp.player.domain.model.UsbDacOutputMode
 import com.droidamp.player.domain.model.VisualizerMode
 import com.droidamp.player.domain.model.WinampEqSpec
 import kotlinx.coroutines.flow.Flow
@@ -81,6 +82,9 @@ class DspPreferencesStore(
       prefs[KEY_DSP_BS2B_CUTOFF_HZ] = sanitized.bs2bCustomCutoffHz
       prefs[KEY_DSP_BS2B_FEED_DB] = sanitized.bs2bCustomFeedDb
       prefs[KEY_DSP_BS2B_HEADPHONES_ONLY] = sanitized.bs2bHeadphonesOnly
+      prefs[KEY_DSP_USB_DAC_OUTPUT_MODE] = sanitized.usbDacOutputMode.name
+      prefs[KEY_DSP_AB_TRUE_BYPASS] = sanitized.abTrueBypassEnabled
+      prefs[KEY_DSP_AB_LOUDNESS_MATCHED] = sanitized.abBypassLoudnessMatched
     }
   }
 
@@ -191,6 +195,9 @@ class DspPreferencesStore(
       prefs[KEY_DSP_BS2B_CUTOFF_HZ] = safeDsp.bs2bCustomCutoffHz
       prefs[KEY_DSP_BS2B_FEED_DB] = safeDsp.bs2bCustomFeedDb
       prefs[KEY_DSP_BS2B_HEADPHONES_ONLY] = safeDsp.bs2bHeadphonesOnly
+      prefs[KEY_DSP_USB_DAC_OUTPUT_MODE] = safeDsp.usbDacOutputMode.name
+      prefs[KEY_DSP_AB_TRUE_BYPASS] = safeDsp.abTrueBypassEnabled
+      prefs[KEY_DSP_AB_LOUDNESS_MATCHED] = safeDsp.abBypassLoudnessMatched
       prefs[KEY_EQ_ENABLED] = snapshot.equalizer.enabled
       prefs[KEY_EQ_AUTO_ENABLED] = snapshot.equalizer.autoEnabled
       prefs[KEY_EQ_PREAMP_DB] = safePreamp
@@ -263,6 +270,10 @@ class DspPreferencesStore(
         DspSettings.DEFAULT_BS2B_FEED_DB
       }
     val bs2bHeadphonesOnly = prefs[KEY_DSP_BS2B_HEADPHONES_ONLY] ?: true
+    val usbDacOutputMode =
+      parseEnumOrDefault(prefs[KEY_DSP_USB_DAC_OUTPUT_MODE], UsbDacOutputMode.NATIVE_RATE_DSP)
+    val abTrueBypassEnabled = prefs[KEY_DSP_AB_TRUE_BYPASS] ?: false
+    val abBypassLoudnessMatched = prefs[KEY_DSP_AB_LOUDNESS_MATCHED] ?: true
     val dspSettings =
       DspSettings(
         gaplessEnabled = gapless,
@@ -278,6 +289,9 @@ class DspPreferencesStore(
         bs2bCustomCutoffHz = bs2bCutoff,
         bs2bCustomFeedDb = bs2bFeed,
         bs2bHeadphonesOnly = bs2bHeadphonesOnly,
+        usbDacOutputMode = usbDacOutputMode,
+        abTrueBypassEnabled = abTrueBypassEnabled,
+        abBypassLoudnessMatched = abBypassLoudnessMatched,
       ).sanitized()
 
     val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
@@ -396,6 +410,9 @@ class DspPreferencesStore(
     private val KEY_DSP_BS2B_CUTOFF_HZ = intPreferencesKey("dsp_bs2b_cutoff_hz")
     private val KEY_DSP_BS2B_FEED_DB = floatPreferencesKey("dsp_bs2b_feed_db")
     private val KEY_DSP_BS2B_HEADPHONES_ONLY = booleanPreferencesKey("dsp_bs2b_headphones_only")
+    private val KEY_DSP_USB_DAC_OUTPUT_MODE = stringPreferencesKey("dsp_usb_dac_output_mode")
+    private val KEY_DSP_AB_TRUE_BYPASS = booleanPreferencesKey("dsp_ab_true_bypass")
+    private val KEY_DSP_AB_LOUDNESS_MATCHED = booleanPreferencesKey("dsp_ab_loudness_matched")
 
     private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
     private val KEY_EQ_AUTO_ENABLED = booleanPreferencesKey("eq_auto_enabled")

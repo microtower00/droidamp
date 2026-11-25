@@ -12,6 +12,12 @@ enum class OutputDitherMode {
   TPDF_NOISE_SHAPED,
 }
 
+enum class UsbDacOutputMode {
+  STANDARD,
+  NATIVE_RATE_DSP,
+  BIT_PERFECT_USB,
+}
+
 enum class Bs2bPreset(
   val displayName: String,
   val cutoffHz: Int,
@@ -38,6 +44,9 @@ data class DspSettings(
   val bs2bCustomCutoffHz: Int = 700,
   val bs2bCustomFeedDb: Float = 4.5f,
   val bs2bHeadphonesOnly: Boolean = true,
+  val usbDacOutputMode: UsbDacOutputMode = UsbDacOutputMode.NATIVE_RATE_DSP,
+  val abTrueBypassEnabled: Boolean = false,
+  val abBypassLoudnessMatched: Boolean = true,
 ) {
   fun sanitized(): DspSettings =
     copy(

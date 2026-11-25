@@ -24,9 +24,13 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.droidamp.player.MainActivity
 import com.droidamp.player.R
+import com.droidamp.player.audio.audiophile.AndroidUsbDacAudioRouter
 import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.UsbDacAudioRouter
+import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.dsp.ReplayGainTagParser
+import com.droidamp.player.storage.AudioMetadataExtractor
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.ChannelMode
 import com.droidamp.player.domain.model.DspSettings
@@ -69,6 +73,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private lateinit var deck1: ExoCrossfadeDeck
   private lateinit var crossfadeController: CrossfadeController
   private lateinit var forwardingPlayer: WinampForwardingPlayer
+  private lateinit var usbDacRouter: UsbDacAudioRouter
   private var mediaSession: MediaSession? = null
 
   private val musicAudioAttributes: AudioAttributes =
@@ -94,6 +99,10 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private var currentHandleAudioBecomingNoisy: Boolean = true
   private var currentReplayGain: ReplayGainMetadata = ReplayGainMetadata.EMPTY
   private var currentIsHeadphoneOrUsbDac: Boolean = false
+  private var currentBitPerfectActive: Boolean = false
+  private var currentSampleRateHz: Int = 44_100
+  private var currentBitDepth: Int = 0
+  private var currentChannelCount: Int = 2
 
   private var artworkJob: Job? = null
   @Volatile
@@ -107,6 +116,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
   override fun onCreate() {
     super.onCreate()
     artworkExtractor = SystemArtworkExtractor(this)
+    usbDacRouter = AndroidUsbDacAudioRouter(this)
 
     chain0 = DroidAmpDspChain()
     chain1 = DroidAmpDspChain()
@@ -261,6 +271,9 @@ class DroidAmpPlaybackService : MediaSessionService() {
   override fun onDestroy() {
     artworkJob?.cancel()
     cancelActiveCrossfade()
+    if (::usbDacRouter.isInitialized) {
+      usbDacRouter.clearPreferredRoute()
+    }
     mediaSession?.run {
       runCatching { removeSession(this) }
       release()
@@ -307,6 +320,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
         context = this,
         dspChain = dspChain,
         lowLatencyPcmBuffer = currentLowLatencyAudioBuffer,
+        bitPerfectBypass = currentBitPerfectActive,
       ),
     )
       .setAudioAttributes(musicAudioAttributes, handleAudioFocus)
@@ -473,10 +487,33 @@ class DroidAmpPlaybackService : MediaSessionService() {
         if (raw > 0) (raw + 500) / 1000 else null
       }
     val sampleRateHz = format?.sampleRate?.takeIf { it > 0 }
+    val channelCount = format?.channelCount?.takeIf { it > 0 }
     val channelMode =
-      format?.channelCount?.takeIf { it > 0 }?.let { count ->
+      channelCount?.let { count ->
         if (count == 1) ChannelMode.MONO else ChannelMode.STEREO
       }
+    val bitDepth =
+      format?.pcmEncoding?.let { enc ->
+        when (enc) {
+          C.ENCODING_PCM_8BIT -> 8
+          C.ENCODING_PCM_16BIT -> 16
+          C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+          C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+          else -> null
+        }
+      }
+    val codecLabel =
+      AudioMetadataExtractor.normalizeCodecLabel(
+        format?.sampleMimeType ?: format?.containerMimeType,
+      ).takeIf { it.isNotEmpty() }
+
+    if (sampleRateHz != null || bitDepth != null || channelCount != null) {
+      sampleRateHz?.let { currentSampleRateHz = it }
+      bitDepth?.let { currentBitDepth = it }
+      channelCount?.let { currentChannelCount = it }
+      refreshUsbDacRoute()
+    }
+
     val validDuration = durationMs.takeIf { it != C.TIME_UNSET && it > 0L }
     if (bitrateKbps != null || sampleRateHz != null || channelMode != null || validDuration != null) {
       gatewayListener?.onAudioFormatUpdated(
@@ -486,6 +523,35 @@ class DroidAmpPlaybackService : MediaSessionService() {
         durationMs = validDuration,
       )
     }
+    if (bitDepth != null || codecLabel != null) {
+      gatewayListener?.onExtendedFormatUpdated(bitDepth = bitDepth, codecLabel = codecLabel)
+    }
+  }
+
+  private fun effectiveCrossfadeDspSettings(): DspSettings =
+    if (currentBitPerfectActive) currentDspSettings.copy(crossfadeSeconds = 0) else currentDspSettings
+
+  private fun refreshUsbDacRoute() {
+    if (!::usbDacRouter.isInitialized) return
+    val status =
+      usbDacRouter.updateRoute(
+        mode = currentDspSettings.usbDacOutputMode,
+        sampleRateHz = currentSampleRateHz,
+        bitDepth = currentBitDepth,
+        channelCount = currentChannelCount,
+      )
+    val nextBitPerfect = status.isBitPerfectActive
+    if (nextBitPerfect != currentBitPerfectActive) {
+      currentBitPerfectActive = nextBitPerfect
+      chain0.setBitPerfectBypass(nextBitPerfect)
+      chain1.setBitPerfectBypass(nextBitPerfect)
+      crossfadeController.updateSettings(effectiveCrossfadeDspSettings())
+      if (!crossfadeController.isCrossfading) {
+        clearCrossfadeTrackingState()
+      }
+      rebuildAudioDecksPreservingPlayback()
+    }
+    gatewayListener?.onUsbDacRouteStatusChanged(status)
   }
 
   private fun isIncomingStandbyCrossfading(deckId: Int): Boolean =
@@ -932,7 +998,8 @@ class DroidAmpPlaybackService : MediaSessionService() {
       currentDspSettings = settings.sanitized()
       chain0.applyDspSettings(currentDspSettings)
       chain1.applyDspSettings(currentDspSettings)
-      crossfadeController.updateSettings(currentDspSettings)
+      refreshUsbDacRoute()
+      crossfadeController.updateSettings(effectiveCrossfadeDspSettings())
       if (!crossfadeController.isCrossfading) {
         clearCrossfadeTrackingState()
       }
@@ -954,6 +1021,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
       currentIsHeadphoneOrUsbDac = isHeadphoneOrUsbDac
       chain0.setOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac)
       chain1.setOutputDeviceIsHeadphoneOrUsbDac(isHeadphoneOrUsbDac)
+      refreshUsbDacRoute()
     }
 
     override fun applyVolume(volume0To255: Int) {

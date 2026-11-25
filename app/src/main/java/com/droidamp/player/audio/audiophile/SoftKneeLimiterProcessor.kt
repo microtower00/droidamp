@@ -31,6 +31,9 @@ class SoftKneeLimiterProcessor : BaseAudioProcessor() {
   var bitPerfectBypass: Boolean = false
 
   @Volatile
+  var abTrueBypass: Boolean = false
+
+  @Volatile
   var currentGainReductionDb: Float = 0f
     private set
 
@@ -95,7 +98,7 @@ class SoftKneeLimiterProcessor : BaseAudioProcessor() {
 
     val channels = inputAudioFormat.channelCount
     val encoding = inputAudioFormat.encoding
-    if (!enabled || !AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER || delayFrames <= 0) {
+    if (!enabled || abTrueBypass || !AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER || delayFrames <= 0) {
       currentGainReductionDb = 0f
       copyPassThrough(inputBuffer, remaining, encoding)
       return

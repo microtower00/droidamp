@@ -89,6 +89,7 @@ fun MainDeckPanel(
   modifier: Modifier = Modifier,
   gestureVisualState: DeckGestureVisualState = DeckGestureVisualState(),
   onClearClipIndicator: () -> Unit = {},
+  onSignalPathClick: () -> Unit = {},
 ) {
   MainDeckPanel(
     playbackState = playbackState,
@@ -113,6 +114,7 @@ fun MainDeckPanel(
     modifier = modifier,
     gestureVisualState = gestureVisualState,
     onClearClipIndicator = onClearClipIndicator,
+    onSignalPathClick = onSignalPathClick,
   )
 }
 
@@ -140,6 +142,7 @@ fun MainDeckPanel(
   modifier: Modifier = Modifier,
   gestureVisualState: DeckGestureVisualState = DeckGestureVisualState(),
   onClearClipIndicator: () -> Unit = {},
+  onSignalPathClick: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
   var transientMarqueeOverride by remember { mutableStateOf<String?>(null) }
@@ -299,25 +302,40 @@ fun MainDeckPanel(
               horizontalArrangement = Arrangement.spacedBy(5.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              // KBPS
-              RecessedWell(contentPadding = PaddingValues(horizontal = 5.dp, vertical = 3.dp)) {
-                Text(
-                  text = (track?.bitrateKbps ?: 0).toString().padStart(3, ' '),
-                  style = skin.typography.vfdInfo,
-                  color = skin.vfd.phosphorPrimary,
-                )
-              }
-              HardwareText(text = "KBPS")
+              Row(
+                modifier =
+                  if (AudiophileFeatureFlags.ENABLE_SIGNAL_PATH_INSPECTOR) {
+                    Modifier.clickable(onClick = onSignalPathClick)
+                  } else {
+                    Modifier
+                  },
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                // KBPS
+                RecessedWell(contentPadding = PaddingValues(horizontal = 5.dp, vertical = 3.dp)) {
+                  Text(
+                    text = (track?.bitrateKbps ?: 0).toString().padStart(3, ' '),
+                    style = skin.typography.vfdInfo,
+                    color = skin.vfd.phosphorPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                  )
+                }
+                HardwareText(text = "KBPS")
 
-              // KHZ
-              RecessedWell(contentPadding = PaddingValues(horizontal = 5.dp, vertical = 3.dp)) {
-                Text(
-                  text = (track?.sampleRateKhz ?: 0).toString().padStart(2, ' '),
-                  style = skin.typography.vfdInfo,
-                  color = skin.vfd.phosphorPrimary,
-                )
+                // KHZ (supports fractional rates e.g. 44.1 / 88.2 / 176.4)
+                RecessedWell(contentPadding = PaddingValues(horizontal = 5.dp, vertical = 3.dp)) {
+                  Text(
+                    text = (track?.sampleRateKhzDisplay ?: "0").padStart(2, ' '),
+                    style = skin.typography.vfdInfo,
+                    color = skin.vfd.phosphorPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                  )
+                }
+                HardwareText(text = "KHZ")
               }
-              HardwareText(text = "KHZ")
 
               Spacer(Modifier.weight(1f))
 

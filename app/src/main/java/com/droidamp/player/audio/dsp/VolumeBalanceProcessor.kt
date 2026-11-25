@@ -15,6 +15,7 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
   private val paramLock = Any()
   private var volume: Int = PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME
   private var balance: Int = 0
+  private var abCompensationDb: Float = 0f
 
   @Volatile
   var bitPerfectBypass: Boolean = false
@@ -38,6 +39,15 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
   fun setBalance(balanceMinus127To127: Int) {
     synchronized(paramLock) {
       balance = balanceMinus127To127.coerceIn(PlaybackState.MIN_BALANCE, PlaybackState.MAX_BALANCE)
+      publishGainsLocked()
+    }
+  }
+
+  fun setAbCompensationDb(compensationDb: Float) {
+    synchronized(paramLock) {
+      val clean = if (compensationDb.isFinite()) compensationDb.coerceIn(-24f, 12f) else 0f
+      if (abCompensationDb == clean) return
+      abCompensationDb = clean
       publishGainsLocked()
     }
   }
@@ -192,7 +202,8 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
   }
 
   private fun publishGainsLocked() {
-    val masterGain = volumeToLinearGain(volume)
+    val compGain = if (abCompensationDb == 0f) 1.0f else 10.0.pow(abCompensationDb / 20.0).toFloat()
+    val masterGain = volumeToLinearGain(volume) * compGain
     val leftGain = masterGain * leftBalanceScale(balance)
     val rightGain = masterGain * rightBalanceScale(balance)
     packedStereoGains = packGains(leftGain, rightGain)

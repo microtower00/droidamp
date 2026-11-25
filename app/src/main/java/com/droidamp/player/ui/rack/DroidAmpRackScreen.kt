@@ -65,7 +65,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
+import com.droidamp.player.ui.deck.SignalPathInspectorPopup
 import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.skin.ClassicDroidAmpSkin
@@ -126,7 +128,10 @@ fun DroidAmpRackScreen(
   val playbackRecoveryNotice by viewModel.playbackRecoveryNotice.collectAsStateWithLifecycle()
   val userEqPresets by viewModel.userEqPresets.collectAsStateWithLifecycle()
   val userAutoEqRules by viewModel.userAutoEqRules.collectAsStateWithLifecycle()
+  val signalPathSnapshot by viewModel.signalPathSnapshot.collectAsStateWithLifecycle()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+  var showSignalPathInspector by remember { mutableStateOf(false) }
 
   var pendingM3u8Export by remember { mutableStateOf<Pair<String, String>?>(null) }
   var pendingBinaryExport by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
@@ -765,6 +770,7 @@ fun DroidAmpRackScreen(
           onToggleEqVisible = viewModel::toggleEqVisible,
           onTogglePlaylistSheet = viewModel::onQueueButtonPressed,
           onClearClipIndicator = viewModel::clearClipIndicator,
+          onSignalPathClick = { showSignalPathInspector = true },
           gestureVisualState =
             DeckGestureVisualState(
               chassisNudgePxProvider = { deckNudgePx.value },
@@ -983,6 +989,17 @@ fun DroidAmpRackScreen(
           notice = activePlaybackNotice,
           onRemoveMissingTrack = viewModel::removeMissingTrack,
           onDismiss = viewModel::dismissPlaybackRecoveryNotice,
+        )
+      }
+
+      if (showSignalPathInspector && AudiophileFeatureFlags.ENABLE_SIGNAL_PATH_INSPECTOR) {
+        SignalPathInspectorPopup(
+          snapshot = signalPathSnapshot,
+          abTrueBypassEnabled = dspSettings.abTrueBypassEnabled,
+          abBypassLoudnessMatched = dspSettings.abBypassLoudnessMatched,
+          onToggleAbBypass = viewModel::setAbTrueBypassEnabled,
+          onToggleAbLoudnessMatch = viewModel::setAbBypassLoudnessMatched,
+          onDismiss = { showSignalPathInspector = false },
         )
       }
     }

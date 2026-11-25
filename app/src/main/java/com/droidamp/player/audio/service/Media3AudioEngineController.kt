@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
 import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.domain.contract.AudioEngineController
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
@@ -71,6 +72,8 @@ interface AudioEngineGateway {
       channelMode: ChannelMode?,
       durationMs: Long?,
     )
+    fun onExtendedFormatUpdated(bitDepth: Int?, codecLabel: String?) {}
+    fun onUsbDacRouteStatusChanged(status: UsbDacRouteStatus) {}
     fun onReplayGainMetadataParsed(trackId: String?, metadata: ReplayGainMetadata)
     fun onCrossfadeTrackAdvanced(newIndex: Int, newTrack: AudioTrack)
     fun onRemoteTransportAction(action: RemoteTransportAction)
@@ -151,6 +154,9 @@ class Media3AudioEngineController(
 
   override val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> =
     systemAudioBridge.activeOutputDevice
+
+  private val _usbDacRouteStatus = MutableStateFlow(UsbDacRouteStatus())
+  override val usbDacRouteStatus: StateFlow<UsbDacRouteStatus> = _usbDacRouteStatus.asStateFlow()
 
   private val explicitReplayGainByTrackId = LinkedHashMap<String, ReplayGainMetadata>()
   private val fallbackReplayGainByUri = LinkedHashMap<String, ReplayGainMetadata>()
@@ -1400,6 +1406,28 @@ class Media3AudioEngineController(
     }
   }
 
+  override fun onExtendedFormatUpdated(
+    bitDepth: Int?,
+    codecLabel: String?,
+  ) {
+    _playbackState.update { state ->
+      val idx = state.currentIndex
+      val track = state.queue.getOrNull(idx) ?: return@update state
+      val nextDepth = bitDepth?.takeIf { it > 0 } ?: track.bitDepth
+      val nextCodec = codecLabel?.takeIf { it.isNotBlank() } ?: track.codecLabel
+      if (nextDepth == track.bitDepth && nextCodec == track.codecLabel) {
+        return@update state
+      }
+      val updatedQueue = state.queue.toMutableList()
+      updatedQueue[idx] = track.copy(bitDepth = nextDepth, codecLabel = nextCodec)
+      state.copy(queue = updatedQueue)
+    }
+  }
+
+  override fun onUsbDacRouteStatusChanged(status: UsbDacRouteStatus) {
+    _usbDacRouteStatus.value = status
+  }
+
   override fun onReplayGainMetadataParsed(
     trackId: String?,
     metadata: ReplayGainMetadata,
@@ -1985,6 +2013,14 @@ internal class ServiceBindingAudioEngineGateway(
     durationMs: Long?,
   ) {
     controllerListener?.onAudioFormatUpdated(bitrateKbps, sampleRateHz, channelMode, durationMs)
+  }
+
+  override fun onExtendedFormatUpdated(bitDepth: Int?, codecLabel: String?) {
+    controllerListener?.onExtendedFormatUpdated(bitDepth, codecLabel)
+  }
+
+  override fun onUsbDacRouteStatusChanged(status: UsbDacRouteStatus) {
+    controllerListener?.onUsbDacRouteStatusChanged(status)
   }
 
   override fun onReplayGainMetadataParsed(trackId: String?, metadata: ReplayGainMetadata) {
