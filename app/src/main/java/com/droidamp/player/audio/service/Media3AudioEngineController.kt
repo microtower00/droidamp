@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.Closeable
+import java.util.Arrays
+import java.util.Locale
 
 enum class RemoteTransportAction {
   PLAY,
@@ -557,25 +559,49 @@ class Media3AudioEngineController(
 
   override fun removeIndices(indices: Set<Int>) {
     if (indices.isEmpty()) return
+    filterQueueIndices { it !in indices }
+  }
+
+  override fun cropIndices(indices: Set<Int>) {
+    if (indices.isEmpty()) return
+    filterQueueIndices { it in indices }
+  }
+
+  private fun filterQueueIndices(keepPredicate: (Int) -> Boolean) {
     var newQueue: List<AudioTrack> = emptyList()
     var newIndex = -1
     var newStatus = PlaybackStatus.STOPPED
     var trackReplaced = false
 
     _playbackState.update { state ->
+      val n = state.queue.size
       val currentTokens = normalizedTokensLocked(state.queue, queueTokens)
-      val keptIndexed = state.queue.withIndex().filter { it.index !in indices }
-      val kept = keptIndexed.map { it.value }
-      val keptTokens = keptIndexed.map { currentTokens[it.index] }
-      val (reconciledTracks, reconciledTokens) =
-        reconcileUnshuffledQueueWithTokens(
-          originalOrder = unshuffledQueue,
-          originalTokens = unshuffledTokens,
-          currentQueue = kept,
-          currentTokens = keptTokens,
-        )
-      unshuffledQueue = reconciledTracks
-      unshuffledTokens = reconciledTokens
+      val kept = ArrayList<AudioTrack>(n)
+      val keptTokens = ArrayList<Long>(n)
+      var preservedIndex = -1
+      for (i in 0 until n) {
+        if (keepPredicate(i)) {
+          if (i == state.currentIndex) {
+            preservedIndex = kept.size
+          }
+          kept.add(state.queue[i])
+          keptTokens.add(currentTokens[i])
+        }
+      }
+      if (!state.shuffle && unshuffledQueue === state.queue && unshuffledTokens === queueTokens) {
+        unshuffledQueue = kept
+        unshuffledTokens = keptTokens
+      } else {
+        val (reconciledTracks, reconciledTokens) =
+          reconcileUnshuffledQueueWithTokens(
+            originalOrder = unshuffledQueue,
+            originalTokens = unshuffledTokens,
+            currentQueue = kept,
+            currentTokens = keptTokens,
+          )
+        unshuffledQueue = reconciledTracks
+        unshuffledTokens = reconciledTokens
+      }
       queueTokens = keptTokens
       if (kept.isEmpty()) {
         newQueue = emptyList()
@@ -589,7 +615,6 @@ class Media3AudioEngineController(
           status = PlaybackStatus.STOPPED,
         )
       } else {
-        val preservedIndex = keptIndexed.indexOfFirst { it.index == state.currentIndex }
         val resolvedIndex = if (preservedIndex >= 0) preservedIndex else 0
         trackReplaced = preservedIndex < 0
         newQueue = kept
@@ -617,17 +642,11 @@ class Media3AudioEngineController(
       gateway.setQueue(emptyList(), -1, false)
     } else if (trackReplaced) {
       gateway.cancelCrossfade()
-      resetReplayGainForTrack(newQueue[newIndex].id)
+      resetReplayGainForTrack(newQueue[newIndex])
       gateway.setQueue(newQueue, newIndex, playWhenReady = newStatus == PlaybackStatus.PLAYING)
     } else {
       gateway.syncQueueWithoutInterrupting(newQueue, newIndex)
     }
-  }
-
-  override fun cropIndices(indices: Set<Int>) {
-    if (indices.isEmpty()) return
-    val all = _playbackState.value.queue.indices.toSet()
-    removeIndices(all - indices)
   }
 
   override fun clearQueue() {
@@ -751,22 +770,47 @@ class Media3AudioEngineController(
     var updatedQueue: List<AudioTrack> = emptyList()
     var updatedIndex = -1
     _playbackState.update { state ->
+      val n = state.queue.size
       val currentTokens = normalizedTokensLocked(state.queue, queueTokens)
-      val indexedSorted =
-        when (order) {
-          PlaylistSortOrder.TITLE -> state.queue.withIndex().sortedBy { it.value.displayLabel.lowercase() }
-          PlaylistSortOrder.FILENAME -> state.queue.withIndex().sortedBy { it.value.fileName.lowercase() }
-          PlaylistSortOrder.PATH ->
-            state.queue.withIndex().sortedBy { "${it.value.folderPath}/${it.value.fileName}".lowercase() }
+      val sorted: List<AudioTrack>
+      val sortedTokens: List<Long>
+      val newIdx: Int
+      if (n <= 1) {
+        sorted = state.queue
+        sortedTokens = currentTokens
+        newIdx = state.currentIndex
+      } else {
+        val keys =
+          Array(n) { i ->
+            val track = state.queue[i]
+            when (order) {
+              PlaylistSortOrder.TITLE -> track.displayLabel.lowercase(Locale.ROOT)
+              PlaylistSortOrder.FILENAME -> track.fileName.lowercase(Locale.ROOT)
+              PlaylistSortOrder.PATH -> "${track.folderPath}/${track.fileName}".lowercase(Locale.ROOT)
+            }
+          }
+        val orderIndices = Array(n) { it }
+        Arrays.sort(orderIndices) { a, b -> keys[a].compareTo(keys[b]) }
+        val sortedTracksOut = ArrayList<AudioTrack>(n)
+        val sortedTokensOut = ArrayList<Long>(n)
+        var trackedCurrentIdx = -1
+        for (i in 0 until n) {
+          val origIdx = orderIndices[i]
+          sortedTracksOut.add(state.queue[origIdx])
+          sortedTokensOut.add(currentTokens[origIdx])
+          if (origIdx == state.currentIndex && trackedCurrentIdx < 0) {
+            trackedCurrentIdx = i
+          }
         }
-      val sorted = indexedSorted.map { it.value }
-      val sortedTokens = indexedSorted.map { currentTokens[it.index] }
-      val newIdx =
-        if (state.currentIndex in state.queue.indices) {
-          indexedSorted.indexOfFirst { it.index == state.currentIndex }.let { if (it >= 0) it else 0 }
-        } else {
-          state.currentIndex
-        }
+        sorted = sortedTracksOut
+        sortedTokens = sortedTokensOut
+        newIdx =
+          if (state.currentIndex in state.queue.indices) {
+            if (trackedCurrentIdx >= 0) trackedCurrentIdx else 0
+          } else {
+            state.currentIndex
+          }
+      }
       updatedQueue = sorted
       queueTokens = sortedTokens
       unshuffledQueue = sorted
@@ -808,30 +852,13 @@ class Media3AudioEngineController(
     _playbackState.update { state ->
       if (state.queue.size <= 1) return@update state
       val currentTokens = normalizedTokensLocked(state.queue, queueTokens)
-      val paired = state.queue.zip(currentTokens)
-      if (state.currentIndex in state.queue.indices) {
-        val current = paired[state.currentIndex]
-        val rest = paired.filterIndexed { idx, _ -> idx != state.currentIndex }.shuffled(random)
-        val combined = listOf(current) + rest
-        val shuffled = combined.map { it.first }
-        val shuffledTokens = combined.map { it.second }
-        updatedQueue = shuffled
-        queueTokens = shuffledTokens
-        unshuffledQueue = shuffled
-        unshuffledTokens = shuffledTokens
-        updatedIndex = 0
-        state.copy(queue = shuffled, currentIndex = 0)
-      } else {
-        val combined = paired.shuffled(random)
-        val shuffled = combined.map { it.first }
-        val shuffledTokens = combined.map { it.second }
-        updatedQueue = shuffled
-        queueTokens = shuffledTokens
-        unshuffledQueue = shuffled
-        unshuffledTokens = shuffledTokens
-        updatedIndex = 0
-        state.copy(queue = shuffled, currentIndex = 0)
-      }
+      val (shuffled, shuffledTokens) = shuffleParallel(state.queue, currentTokens, state.currentIndex)
+      updatedQueue = shuffled
+      queueTokens = shuffledTokens
+      unshuffledQueue = shuffled
+      unshuffledTokens = shuffledTokens
+      updatedIndex = 0
+      state.copy(queue = shuffled, currentIndex = 0)
     }
     updatedQueue?.let {
       pendingShuffledNextIndex = null
@@ -1051,22 +1078,13 @@ class Media3AudioEngineController(
         unshuffledQueue = state.queue
         unshuffledTokens = currentTokens
         if (state.queue.size > 1) {
-          val paired = state.queue.zip(currentTokens)
+          val (shuffled, shuffledTokens) = shuffleParallel(state.queue, currentTokens, state.currentIndex)
+          queueTokens = shuffledTokens
+          updatedQueue = shuffled
           if (state.currentIndex in state.queue.indices) {
-            val current = paired[state.currentIndex]
-            val rest = paired.filterIndexed { idx, _ -> idx != state.currentIndex }.shuffled(random)
-            val combined = listOf(current) + rest
-            val shuffled = combined.map { it.first }
-            val shuffledTokens = combined.map { it.second }
-            queueTokens = shuffledTokens
-            updatedQueue = shuffled
             updatedIndex = 0
             state.copy(shuffle = true, queue = shuffled, currentIndex = 0)
           } else {
-            val combined = paired.shuffled(random)
-            val shuffled = combined.map { it.first }
-            queueTokens = combined.map { it.second }
-            updatedQueue = shuffled
             updatedIndex = state.currentIndex
             state.copy(shuffle = true, queue = shuffled)
           }
@@ -1108,6 +1126,42 @@ class Media3AudioEngineController(
     persistAsync { preferencesStore.saveShuffle(nextShuffle) }
   }
 
+  private fun shuffleParallel(
+    tracks: List<AudioTrack>,
+    tokens: List<Long>,
+    pinIndex: Int,
+  ): Pair<ArrayList<AudioTrack>, ArrayList<Long>> {
+    val n = tracks.size
+    val outTracks = ArrayList<AudioTrack>(tracks)
+    val outTokens = ArrayList<Long>(tokens)
+    val startIndex =
+      if (pinIndex in 0 until n) {
+        if (pinIndex != 0) {
+          val pinnedTrack = outTracks[pinIndex]
+          val pinnedToken = outTokens[pinIndex]
+          outTracks[pinIndex] = outTracks[0]
+          outTokens[pinIndex] = outTokens[0]
+          outTracks[0] = pinnedTrack
+          outTokens[0] = pinnedToken
+        }
+        1
+      } else {
+        0
+      }
+    for (i in n - 1 downTo startIndex + 1) {
+      val j = startIndex + random.nextInt(i - startIndex + 1)
+      if (j != i) {
+        val tmpTrack = outTracks[i]
+        val tmpToken = outTokens[i]
+        outTracks[i] = outTracks[j]
+        outTokens[i] = outTokens[j]
+        outTracks[j] = tmpTrack
+        outTokens[j] = tmpToken
+      }
+    }
+    return outTracks to outTokens
+  }
+
   private fun allocateQueueTokens(count: Int): List<Long> =
     List(count) { nextQueueToken++ }
 
@@ -1131,32 +1185,28 @@ class Media3AudioEngineController(
     if (originalOrder.isEmpty()) return currentQueue to currentTokens
 
     val normalizedOrigTokens = normalizedTokensLocked(originalOrder, originalTokens)
-    val availableByToken = HashMap<Long, AudioTrack>(currentQueue.size)
-    for (i in currentQueue.indices) {
-      availableByToken[currentTokens[i]] = currentQueue[i]
-    }
-    val remainingTokenCounts = HashMap<Long, Int>(currentQueue.size)
+    val hashCap = (currentQueue.size * 4) / 3 + 1
+    val remainingTokenCounts = HashMap<Long, Int>(hashCap)
     for (token in currentTokens) {
       remainingTokenCounts[token] = (remainingTokenCounts[token] ?: 0) + 1
     }
 
     val restored = ArrayList<AudioTrack>(currentQueue.size)
     val restoredTokens = ArrayList<Long>(currentQueue.size)
-    val usedTokens = HashSet<Long>(currentQueue.size)
 
     for (i in originalOrder.indices) {
       val token = normalizedOrigTokens[i]
       val count = remainingTokenCounts[token] ?: 0
-      if (count > 0 && availableByToken.containsKey(token)) {
+      if (count > 0) {
         restored.add(originalOrder[i])
         restoredTokens.add(token)
         remainingTokenCounts[token] = count - 1
-        usedTokens.add(token)
       }
     }
 
     if (restored.size < currentQueue.size) {
       // Fallback for externally recovered or mismatched items using ID order
+      val usedTokens = restoredTokens.toHashSet()
       for (i in currentQueue.indices) {
         val token = currentTokens[i]
         if (token !in usedTokens) {
@@ -1596,8 +1646,12 @@ class Media3AudioEngineController(
   }
 
   private fun resetReplayGainForTrack(trackId: String?) {
-    parsedReplayGainForCurrentTrack = ReplayGainMetadata.EMPTY
     val track = trackId?.let { id -> _playbackState.value.queue.firstOrNull { it.id == id } }
+    resetReplayGainForTrack(track)
+  }
+
+  private fun resetReplayGainForTrack(track: AudioTrack?) {
+    parsedReplayGainForCurrentTrack = ReplayGainMetadata.EMPTY
     gateway.applyReplayGainMetadata(resolveReplayGainForTrack(track, parsedReplayGainForCurrentTrack))
   }
 

@@ -1023,7 +1023,7 @@ class DroidAmpBenchmarkSuite {
       unit = "ms/10k",
       allocBytes = saveAlloc,
       lowerIsBetter = true,
-      budget = 1_500.0,
+      budget = 30.0,
       allocBudgetBytes = null,
       notes = "LibraryMetadataCache.save TSV serialization ($trackCount tracks)",
     )
@@ -1034,7 +1034,7 @@ class DroidAmpBenchmarkSuite {
       unit = "ms/10k",
       allocBytes = loadAlloc,
       lowerIsBetter = true,
-      budget = 1_500.0,
+      budget = 25.0,
       allocBudgetBytes = null,
       notes = "LibraryMetadataCache.load TSV deserialization ($trackCount tracks)",
     )
@@ -1086,7 +1086,7 @@ class DroidAmpBenchmarkSuite {
       unit = "ms/10k",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 1_500.0,
+      budget = 45.0,
       allocBudgetBytes = null,
       notes = "MediaStore buildVirtualTree across $trackCount tracks in ~400 folders",
     )
@@ -1160,7 +1160,7 @@ class DroidAmpBenchmarkSuite {
       unit = "ms/500",
       allocBytes = medianAlloc,
       lowerIsBetter = true,
-      budget = 5_000.0,
+      budget = 250.0,
       allocBudgetBytes = null,
       notes = "MediaStore resolvePlaylistTracks ($entryCount M3U entries against $trackCount tracks)",
     )
@@ -1418,7 +1418,7 @@ class DroidAmpBenchmarkSuite {
         unit = "ms/5k",
         allocBytes = medianAlloc,
         lowerIsBetter = true,
-        budget = 500.0,
+        budget = 20.0,
         allocBudgetBytes = null,
         notes = "Media3AudioEngineController.sortQueue(TITLE) on $trackCount shuffled tracks",
       )
@@ -1452,7 +1452,7 @@ class DroidAmpBenchmarkSuite {
         unit = "ms/5k",
         allocBytes = medianAlloc,
         lowerIsBetter = true,
-        budget = 200.0,
+        budget = 5.0,
         allocBudgetBytes = null,
         notes = "Media3AudioEngineController.randomizeQueue() on $trackCount tracks",
       )
@@ -1487,7 +1487,7 @@ class DroidAmpBenchmarkSuite {
         unit = "ms/5k",
         allocBytes = medianAlloc,
         lowerIsBetter = true,
-        budget = 200.0,
+        budget = 8.0,
         allocBudgetBytes = null,
         notes = "Media3AudioEngineController.cropIndices(half) on $trackCount tracks",
       )
