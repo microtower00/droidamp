@@ -1,7 +1,6 @@
 package com.droidamp.player.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -10,7 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -21,9 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -43,15 +40,27 @@ enum class SliderTrackStyle {
 
 private data class SliderSyncSnapshot(
   val value: Float,
-  val stepCount: Int,
-  val isFingerDragging: Boolean,
+  val isBusy: Boolean,
   val reducedMotion: Boolean,
 )
 
+internal fun computeMagneticDragNorm(
+  rawNorm: Float,
+  stepCount: Int,
+  reducedMotion: Boolean,
+): Float {
+  val clamped = rawNorm.coerceIn(0f, 1f)
+  if (stepCount <= 0 || reducedMotion) return clamped
+  val snappedNorm = ((clamped * stepCount).roundToInt() / stepCount.toFloat()).coerceIn(0f, 1f)
+  val maxYield = 0.35f / stepCount.toFloat()
+  val yieldOffset = ((clamped - snappedNorm) * 0.28f).coerceIn(-maxYield, maxYield)
+  return (snappedNorm + yieldOffset).coerceIn(0f, 1f)
+}
+
 /**
  * Hardware horizontal fader for Position Seekbar, independent Winamp Volume (`0..255`),
- * Stereo Balance (`-127..+127`), and Settings stepped/detented parameters, with magnetic
- * notch feel, haptic ticks, and critically-damped glide on jumps.
+ * Stereo Balance (`-127..+127`), and Settings stepped/detented parameters, with synchronous
+ * drag tracking, magnetic notch yield, pot/detent haptics, and critically-damped glide on jumps.
  */
 @Composable
 fun HorizontalHardwareSlider(
@@ -69,8 +78,8 @@ fun HorizontalHardwareSlider(
   centerDetentHaptic: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
-  val haptics = LocalHapticFeedback.current
   val motionLab = LocalMotionLab.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val scope = rememberCoroutineScope()
   val latestValue by rememberUpdatedState(value)
   val latestOnChange by rememberUpdatedState(onValueChange)
@@ -82,58 +91,25 @@ fun HorizontalHardwareSlider(
   val latestHapticOnDetent by rememberUpdatedState(hapticOnDetent)
   val latestCenterDetentHaptic by rememberUpdatedState(centerDetentHaptic)
 
-  val visualNorm = remember { Animatable(value.coerceIn(0f, 1f)) }
+  var dragVisualNorm by remember { mutableFloatStateOf(value.coerceIn(0f, 1f)) }
+  val settleAnim = remember { Animatable(value.coerceIn(0f, 1f)) }
   var isFingerDragging by remember { mutableStateOf(false) }
-  var lastDetentStep by remember {
-    mutableIntStateOf(if (stepCount > 0) (value.coerceIn(0f, 1f) * stepCount).roundToInt() else -1)
-  }
-  var wasAtCenterDetent by remember { mutableStateOf(abs(value.coerceIn(0f, 1f) - 0.5f) < 0.005f) }
+  var isSettlingRelease by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     snapshotFlow {
       SliderSyncSnapshot(
         value = latestValue,
-        stepCount = latestStepCount,
-        isFingerDragging = isFingerDragging,
+        isBusy = isFingerDragging || isSettlingRelease,
         reducedMotion = latestMotionLab.reducedMotion,
       )
     }.collectLatest { snap ->
+      if (snap.isBusy) return@collectLatest
       val clamped = snap.value.coerceIn(0f, 1f)
-      if (snap.stepCount > 0) {
-        val step = (clamped * snap.stepCount).roundToInt()
-        if (step != lastDetentStep) {
-          if (lastDetentStep >= 0 && latestHapticOnDetent && latestMotionLab.hapticFeedbackEnabled) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-          }
-          lastDetentStep = step
-        }
-        if (!snap.isFingerDragging) {
-          if (snap.reducedMotion) {
-            visualNorm.snapTo(clamped)
-          } else {
-            visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
-          }
-        }
+      if (!snap.reducedMotion && abs(clamped - settleAnim.value) >= 0.025f) {
+        settleAnim.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
       } else {
-        lastDetentStep = -1
-        val atCenter = abs(clamped - 0.5f) < 0.005f
-        if (
-          latestCenterDetentHaptic &&
-          atCenter &&
-          !wasAtCenterDetent &&
-          snap.isFingerDragging &&
-          latestMotionLab.hapticFeedbackEnabled
-        ) {
-          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        wasAtCenterDetent = atCenter
-        if (!snap.isFingerDragging) {
-          if (!snap.reducedMotion && abs(clamped - visualNorm.value) >= 0.025f) {
-            visualNorm.animateTo(clamped, DroidAmpMotion.DetentSnapSpring)
-          } else {
-            visualNorm.snapTo(clamped)
-          }
-        }
+        settleAnim.snapTo(clamped)
       }
     }
   }
@@ -146,32 +122,71 @@ fun HorizontalHardwareSlider(
         .pointerInput(Unit) {
           var lastTapTimeMs = 0L
           var lastTapX = Float.NaN
-          var dragAnimJob: Job? = null
+          var settleJob: Job? = null
           awaitEachGesture {
             val preTouchValue = latestValue
             val down = awaitFirstDown(requireUnconsumed = false)
             if (down.isConsumed) return@awaitEachGesture
+            settleJob?.cancel()
+            isSettlingRelease = false
+
             val downTimeMs = System.currentTimeMillis()
             val downPos = down.position
             val slopPx = viewConfiguration.touchSlop
             val doubleTapSlopPx = slopPx * 2f
             var isDragging = false
+            var lastSentNorm = Float.NaN
 
-            val applySteppedVisualDrag: (Float) -> Unit = { rawNorm ->
+            val initClamped = preTouchValue.coerceIn(0f, 1f)
+            var lastDetentStep =
+              if (latestStepCount > 0) (initClamped * latestStepCount).roundToInt() else -1
+            var lastTickBucket = (initClamped * 40f).roundToInt()
+            var wasAtCenterDetent =
+              (latestCenterDetentHaptic || trackStyle == SliderTrackStyle.CENTER_BALANCE) &&
+                abs(initClamped - 0.5f) < 0.018f
+            var wasAtEndStop = initClamped <= 0.005f || initClamped >= 0.995f
+
+            val emitDragHaptics: (Float, Boolean) -> Unit = { rawNorm, forceInitialTick ->
               val steps = latestStepCount
-              dragAnimJob?.cancel()
-              dragAnimJob =
-                if (steps <= 0 || latestMotionLab.reducedMotion) {
-                  scope.launch { visualNorm.snapTo(rawNorm) }
-                } else {
-                  val snappedNorm = ((rawNorm * steps).roundToInt() / steps.toFloat()).coerceIn(0f, 1f)
-                  val maxYield = 0.35f / steps.toFloat()
-                  val yieldOffset = ((rawNorm - snappedNorm) * 0.25f).coerceIn(-maxYield, maxYield)
-                  val target = (snappedNorm + yieldOffset).coerceIn(0f, 1f)
-                  scope.launch {
-                    visualNorm.animateTo(target, spring(dampingRatio = 0.90f, stiffness = 1900f))
+              if (steps > 0) {
+                val step = (rawNorm * steps).roundToInt().coerceIn(0, steps)
+                if (step != lastDetentStep) {
+                  val isDetent =
+                    step == 0 ||
+                      step == steps ||
+                      ((latestCenterDetentHaptic || trackStyle == SliderTrackStyle.CENTER_BALANCE) && step * 2 == steps) ||
+                      latestHapticOnDetent ||
+                      steps <= 16
+                  if (isDetent) {
+                    droidHaptics.performDetentSnap()
+                  } else {
+                    droidHaptics.performPotTick()
+                  }
+                  lastDetentStep = step
+                } else if (forceInitialTick) {
+                  droidHaptics.performPotTick()
+                }
+              } else {
+                val atCenter =
+                  (latestCenterDetentHaptic || trackStyle == SliderTrackStyle.CENTER_BALANCE) &&
+                    abs(rawNorm - 0.5f) < 0.018f
+                val atEnd = rawNorm <= 0.005f || rawNorm >= 0.995f
+                val bucket = (rawNorm * 40f).roundToInt()
+                when {
+                  (atCenter && !wasAtCenterDetent) || (atEnd && !wasAtEndStop) -> {
+                    droidHaptics.performDetentSnap()
+                  }
+                  bucket != lastTickBucket -> {
+                    droidHaptics.performPotTick()
+                  }
+                  forceInitialTick -> {
+                    droidHaptics.performPotTick()
                   }
                 }
+                wasAtCenterDetent = atCenter
+                wasAtEndStop = atEnd
+                lastTickBucket = bucket
+              }
             }
 
             while (true) {
@@ -180,7 +195,6 @@ fun HorizontalHardwareSlider(
                 if (isDragging && System.currentTimeMillis() - downTimeMs <= 180L && trackStyle != SliderTrackStyle.SEEKBAR) {
                   latestOnChange(preTouchValue)
                 }
-                dragAnimJob?.cancel()
                 isDragging = false
                 isFingerDragging = false
                 lastTapTimeMs = 0L
@@ -193,7 +207,6 @@ fun HorizontalHardwareSlider(
                 if (isDragging && System.currentTimeMillis() - downTimeMs <= 180L && trackStyle != SliderTrackStyle.SEEKBAR) {
                   latestOnChange(preTouchValue)
                 }
-                dragAnimJob?.cancel()
                 isDragging = false
                 isFingerDragging = false
                 lastTapTimeMs = 0L
@@ -203,18 +216,38 @@ fun HorizontalHardwareSlider(
               }
               if (!change.pressed) {
                 if (isDragging) {
-                  isFingerDragging = false
+                  val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                  if (lastSentNorm.isNaN() || abs(norm - lastSentNorm) > 0.0005f) {
+                    emitDragHaptics(norm, false)
+                    latestOnChange(norm)
+                  }
+                  val releaseFrom = dragVisualNorm
                   latestOnFinished()
-                  val releaseTarget = latestValue.coerceIn(0f, 1f)
-                  dragAnimJob?.cancel()
-                  dragAnimJob =
+                  val steps = latestStepCount
+                  val releaseTarget =
+                    if (steps > 0) {
+                      ((norm * steps).roundToInt() / steps.toFloat()).coerceIn(0f, 1f)
+                    } else if (trackStyle == SliderTrackStyle.SEEKBAR) {
+                      norm
+                    } else {
+                      latestValue.coerceIn(0f, 1f)
+                    }
+                  settleJob?.cancel()
+                  isSettlingRelease = true
+                  settleJob =
                     scope.launch {
-                      if (latestMotionLab.reducedMotion) {
-                        visualNorm.snapTo(releaseTarget)
-                      } else if (latestStepCount > 0) {
-                        visualNorm.animateTo(releaseTarget, DroidAmpMotion.DetentSnapSpring)
-                      } else {
-                        visualNorm.snapTo(releaseTarget)
+                      try {
+                        settleAnim.snapTo(releaseFrom)
+                        isFingerDragging = false
+                        if (latestMotionLab.reducedMotion) {
+                          settleAnim.snapTo(releaseTarget)
+                        } else if (steps > 0) {
+                          settleAnim.animateTo(releaseTarget, DroidAmpMotion.DetentSnapSpring)
+                        } else {
+                          settleAnim.snapTo(releaseTarget)
+                        }
+                      } finally {
+                        isSettlingRelease = false
                       }
                     }
                 } else {
@@ -227,16 +260,16 @@ fun HorizontalHardwareSlider(
                   ) {
                     lastTapTimeMs = 0L
                     lastTapX = Float.NaN
-                    if (latestMotionLab.hapticFeedbackEnabled) {
-                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
+                    droidHaptics.performDetentSnap()
                     latestOnDoubleTap?.invoke()
                   } else {
                     lastTapTimeMs = now
                     lastTapX = change.position.x
                     val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    if ((hapticOnDetent || centerDetentHaptic) && latestMotionLab.hapticFeedbackEnabled) {
-                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (latestStepCount > 0 || latestHapticOnDetent || latestCenterDetentHaptic) {
+                      droidHaptics.performDetentSnap()
+                    } else {
+                      droidHaptics.performPotTick()
                     }
                     latestOnChange(norm)
                     latestOnFinished()
@@ -246,22 +279,37 @@ fun HorizontalHardwareSlider(
               }
               val dx = change.position.x - downPos.x
               val dy = change.position.y - downPos.y
-              if (!isDragging && abs(dy) > slopPx && abs(dy) > abs(dx)) {
-                // Allow enclosing vertical scrollers (e.g., Settings) to claim vertical drags.
+              if (!isDragging && abs(dy) > slopPx && abs(dy) > abs(dx) * 1.35f) {
+                // Allow enclosing vertical scrollers (e.g., Settings) to claim intentional vertical drags.
                 lastTapTimeMs = 0L
                 lastTapX = Float.NaN
                 break
               }
-              if (!isDragging && abs(dx) >= slopPx * 0.4f) {
+              var startedJustNow = false
+              if (!isDragging && abs(dx) >= slopPx * 0.25f && abs(dx) >= abs(dy) * 0.75f) {
                 isDragging = true
-                isFingerDragging = true
+                startedJustNow = true
                 lastTapTimeMs = 0L
                 lastTapX = Float.NaN
+                dragVisualNorm =
+                  computeMagneticDragNorm(
+                    rawNorm = initClamped,
+                    stepCount = latestStepCount,
+                    reducedMotion = latestMotionLab.reducedMotion,
+                  )
+                isFingerDragging = true
               }
               if (isDragging) {
                 change.consume()
                 val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                applySteppedVisualDrag(norm)
+                dragVisualNorm =
+                  computeMagneticDragNorm(
+                    rawNorm = norm,
+                    stepCount = latestStepCount,
+                    reducedMotion = latestMotionLab.reducedMotion,
+                  )
+                emitDragHaptics(norm, startedJustNow)
+                lastSentNorm = norm
                 latestOnChange(norm)
               }
             }
@@ -271,7 +319,7 @@ fun HorizontalHardwareSlider(
     val thumbW = thumbWidth.toPx()
     val trackHeight = (size.height * 0.48f).coerceAtLeast(10f)
     val trackTop = (size.height - trackHeight) * 0.5f
-    val norm = visualNorm.value.coerceIn(0f, 1f)
+    val norm = (if (isFingerDragging) dragVisualNorm else settleAnim.value).coerceIn(0f, 1f)
 
     // Check if active `.wsz` skin supplies sprite track frames / thumb for this slider
     val spriteTrack =

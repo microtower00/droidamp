@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicTextField
@@ -48,17 +48,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -80,6 +82,8 @@ import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.MicroMenuAction
 import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.RetroMicroMenuPopup
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class PlaylistMicroMenu {
@@ -117,6 +121,38 @@ internal fun buildPlaylistDisplayEntries(
   }
 }
 
+internal fun stepEphemeralDisplayEntries(
+  entries: List<PlaylistDisplayEntry>,
+  movingOriginalIndices: Set<Int>,
+  stepDir: Int,
+): List<PlaylistDisplayEntry>? {
+  if (entries.isEmpty() || movingOriginalIndices.isEmpty() || stepDir == 0) return null
+  val positions = ArrayList<Int>(movingOriginalIndices.size)
+  for (i in entries.indices) {
+    if (entries[i].originalIndex in movingOriginalIndices) {
+      positions.add(i)
+    }
+  }
+  if (positions.isEmpty()) return null
+  val mutable = entries.toMutableList()
+  if (stepDir < 0) {
+    if (positions.first() <= 0) return null
+    for (pos in positions) {
+      val tmp = mutable[pos - 1]
+      mutable[pos - 1] = mutable[pos]
+      mutable[pos] = tmp
+    }
+  } else {
+    if (positions.last() >= mutable.lastIndex) return null
+    for (pos in positions.asReversed()) {
+      val tmp = mutable[pos + 1]
+      mutable[pos + 1] = mutable[pos]
+      mutable[pos] = tmp
+    }
+  }
+  return mutable
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlaylistEditorView(
@@ -148,6 +184,7 @@ fun PlaylistEditorView(
   onLoadPlaylist: () -> Unit,
   modifier: Modifier = Modifier,
   showBottomActionBar: Boolean = true,
+  bottomActionBarProgressProvider: () -> Float = { if (showBottomActionBar) 1f else 0f },
   queueTapAction: QueueTapAction = QueueTapAction.DOUBLE_TAP,
   hapticFeedbackEnabled: Boolean = true,
   isShuffleEnabled: Boolean = false,
@@ -157,9 +194,10 @@ fun PlaylistEditorView(
 ) {
   val skin = LocalDroidAmpSkin.current
   val density = LocalDensity.current
-  val haptics = LocalHapticFeedback.current
+  val motionLab = LocalMotionLab.current
+  val droidHaptics = rememberDroidAmpHaptics(hapticFeedbackEnabled && motionLab.hapticFeedbackEnabled)
   val scope = rememberCoroutineScope()
-  val useQueueMotion = LocalMotionLab.current.queueReorderEnabled
+  val useQueueMotion = motionLab.queueReorderEnabled
   val rowHeightDp = 42.dp
   val rowHeightPx = with(density) { rowHeightDp.toPx() }
   val indexColWidth =
@@ -178,38 +216,115 @@ fun PlaylistEditorView(
   val listState = rememberLazyListState()
   val jumpFocusRequester = remember { FocusRequester() }
   val keyboardController = LocalSoftwareKeyboardController.current
+
+  var ephemeralEntries by remember { mutableStateOf<List<PlaylistDisplayEntry>?>(null) }
   var draggedRowKey by remember { mutableStateOf<String?>(null) }
   var dragOffsetY by remember { mutableFloatStateOf(0f) }
-  var settlingIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+  var dragStartPosIndex by remember { mutableIntStateOf(-1) }
+  var dragCurrentPosIndex by remember { mutableIntStateOf(-1) }
+  var dragAnchorOriginalIndex by remember { mutableIntStateOf(-1) }
+  var dragMovingOriginals by remember { mutableStateOf<Set<Int>>(emptySet()) }
+  var settlingOriginalIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+  var dragViewportY by remember { mutableFloatStateOf(Float.NaN) }
+  var wellCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var wellViewportHeightPx by remember { mutableFloatStateOf(0f) }
   val settleOffsetAnim = remember { Animatable(0f) }
   var lastHandledShuffleEpoch by rememberSaveable { mutableIntStateOf(shuffleScrollEpoch) }
   var randomizeScrollEpoch by remember { mutableIntStateOf(0) }
-  val latestEntries by rememberUpdatedState(filteredEntries)
+
+  val displayEntries = ephemeralEntries ?: filteredEntries
+  val latestFilteredEntries by rememberUpdatedState(filteredEntries)
+  val latestDisplayEntries by rememberUpdatedState(displayEntries)
+  val latestSelectedIndices by rememberUpdatedState(selectedIndices)
+  val latestQueueSize by rememberUpdatedState(queue.size)
   val latestOnMoveTrack by rememberUpdatedState(onMoveTrack)
   val latestOnMoveTracksStep by rememberUpdatedState(onMoveTracksStep)
   val latestOnTrackClick by rememberUpdatedState(onTrackClick)
-  val latestHapticEnabled by rememberUpdatedState(hapticFeedbackEnabled)
   val latestUseQueueMotion by rememberUpdatedState(useQueueMotion)
 
-  val draggedAnchorIndex =
-    draggedRowKey?.let { key ->
-      filteredEntries.firstOrNull { it.rowKey == key }?.originalIndex
+  val activeDraggingOriginals: Set<Int> =
+    if (draggedRowKey != null) dragMovingOriginals else emptySet()
+
+  LaunchedEffect(filteredEntries, draggedRowKey) {
+    if (draggedRowKey == null && ephemeralEntries != null) {
+      ephemeralEntries = null
     }
-  val activeDraggingIndices: Set<Int> =
-    when {
-      draggedAnchorIndex == null -> emptySet()
-      draggedAnchorIndex in selectedIndices -> selectedIndices
-      else -> setOf(draggedAnchorIndex)
+  }
+
+  val beginEphemeralDrag: (entry: PlaylistDisplayEntry, initialOffsetY: Float) -> Unit = { entry, initialOffsetY ->
+    val baseList = latestFilteredEntries
+    val startPos = baseList.indexOfFirst { it.rowKey == entry.rowKey }
+    if (startPos >= 0) {
+      settlingOriginalIndices = emptySet()
+      scope.launch { settleOffsetAnim.snapTo(0f) }
+      val anchorOrig = entry.originalIndex
+      val currentSel = latestSelectedIndices
+      val movingSet = if (anchorOrig in currentSel) currentSel else setOf(anchorOrig)
+      ephemeralEntries = baseList
+      dragStartPosIndex = startPos
+      dragCurrentPosIndex = startPos
+      dragAnchorOriginalIndex = anchorOrig
+      dragMovingOriginals = movingSet
+      draggedRowKey = entry.rowKey
+      dragOffsetY = initialOffsetY
+      droidHaptics.performDetentSnap()
     }
-  val latestActiveDraggingIndices by rememberUpdatedState(activeDraggingIndices)
+  }
+
+  val consumeLocalDragSteps: () -> Unit = {
+    var working = ephemeralEntries ?: latestDisplayEntries
+    var changed = false
+    while (dragOffsetY >= rowHeightPx * 0.55f) {
+      val next = stepEphemeralDisplayEntries(working, dragMovingOriginals, stepDir = 1) ?: break
+      working = next
+      dragCurrentPosIndex += 1
+      dragOffsetY -= rowHeightPx
+      changed = true
+      droidHaptics.performPotTick()
+    }
+    while (dragOffsetY <= -rowHeightPx * 0.55f) {
+      val next = stepEphemeralDisplayEntries(working, dragMovingOriginals, stepDir = -1) ?: break
+      working = next
+      dragCurrentPosIndex -= 1
+      dragOffsetY += rowHeightPx
+      changed = true
+      droidHaptics.performPotTick()
+    }
+    if (changed) {
+      ephemeralEntries = working
+    }
+  }
 
   val finalizeDragRelease: () -> Unit = {
     val residual = dragOffsetY
-    val dropSet = latestActiveDraggingIndices
+    val netDelta = dragCurrentPosIndex - dragStartPosIndex
+    val anchorOrig = dragAnchorOriginalIndex
+    val movingOrigs = dragMovingOriginals
     draggedRowKey = null
     dragOffsetY = 0f
-    if (latestUseQueueMotion && abs(residual) > 0.5f && dropSet.isNotEmpty()) {
-      settlingIndices = dropSet
+    dragViewportY = Float.NaN
+    dragStartPosIndex = -1
+    dragCurrentPosIndex = -1
+    dragAnchorOriginalIndex = -1
+    dragMovingOriginals = emptySet()
+
+    if (netDelta != 0 && anchorOrig >= 0) {
+      val handledByStep = latestOnMoveTracksStep(anchorOrig, netDelta)
+      if (!handledByStep && movingOrigs.size == 1 && latestQueueSize > 0) {
+        latestOnMoveTrack(anchorOrig, (anchorOrig + netDelta).coerceIn(0, latestQueueSize - 1))
+      }
+      scope.launch {
+        delay(120L)
+        if (draggedRowKey == null) {
+          ephemeralEntries = null
+        }
+      }
+    } else {
+      ephemeralEntries = null
+    }
+
+    if (latestUseQueueMotion && abs(residual) > 0.5f && movingOrigs.isNotEmpty()) {
+      settlingOriginalIndices = movingOrigs
       scope.launch {
         try {
           settleOffsetAnim.snapTo(residual)
@@ -218,11 +333,44 @@ fun PlaylistEditorView(
             animationSpec = spring(dampingRatio = 0.92f, stiffness = 950f),
           )
         } finally {
-          settlingIndices = emptySet()
+          settlingOriginalIndices = emptySet()
         }
       }
     } else {
-      settlingIndices = emptySet()
+      settlingOriginalIndices = emptySet()
+    }
+  }
+
+  LaunchedEffect(draggedRowKey) {
+    if (draggedRowKey == null) return@LaunchedEffect
+    val edgeZonePx = with(density) { 42.dp.toPx() }
+    val maxSpeedPxPerFrame = with(density) { 14.dp.toPx() }
+    while (draggedRowKey != null) {
+      withFrameNanos {
+        val vy = dragViewportY
+        val vh = wellViewportHeightPx
+        if (!vy.isNaN() && vh > 0f) {
+          val deltaScroll =
+            when {
+              vy < edgeZonePx && listState.canScrollBackward -> {
+                val ratio = ((edgeZonePx - vy) / edgeZonePx).coerceIn(0f, 1f)
+                -maxSpeedPxPerFrame * ratio
+              }
+              vy > vh - edgeZonePx && listState.canScrollForward -> {
+                val ratio = ((vy - (vh - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f)
+                maxSpeedPxPerFrame * ratio
+              }
+              else -> 0f
+            }
+          if (abs(deltaScroll) > 0.25f) {
+            val consumed = listState.dispatchRawDelta(deltaScroll)
+            if (abs(consumed) > 0.1f) {
+              dragOffsetY += consumed
+              consumeLocalDragSteps()
+            }
+          }
+        }
+      }
     }
   }
 
@@ -256,7 +404,6 @@ fun PlaylistEditorView(
 
   Column(
     modifier = modifier.fillMaxSize(),
-    verticalArrangement = Arrangement.spacedBy(5.dp),
   ) {
     if (showJumpFilter) {
       RecessedWell(
@@ -288,6 +435,7 @@ fun PlaylistEditorView(
           )
         }
       }
+      Spacer(Modifier.height(5.dp))
     }
 
     // Recessed pitch-black Winamp queue well (no extra LCD banner per ADR-020)
@@ -296,7 +444,7 @@ fun PlaylistEditorView(
       backgroundColor = skin.playlist.normalBackground,
       contentPadding = PaddingValues(2.dp),
     ) {
-      if (filteredEntries.isEmpty()) {
+      if (displayEntries.isEmpty()) {
         Box(
           modifier = Modifier.fillMaxSize().padding(top = 28.dp),
           contentAlignment = Alignment.TopCenter,
@@ -319,6 +467,10 @@ fun PlaylistEditorView(
           modifier =
             Modifier
               .fillMaxSize()
+              .onGloballyPositioned { coords ->
+                wellCoords = coords
+                wellViewportHeightPx = coords.size.height.toFloat()
+              }
               .pointerInput(canDragReorder) {
                 if (!canDragReorder) return@pointerInput
                 detectDragGesturesAfterLongPress(
@@ -327,80 +479,38 @@ fun PlaylistEditorView(
                       listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
                         offset.y >= item.offset && offset.y <= item.offset + item.size
                       }
-                    val entry = hitItem?.let { latestEntries.getOrNull(it.index) }
+                    val entry = hitItem?.let { latestDisplayEntries.getOrNull(it.index) }
                     if (entry != null) {
-                      settlingIndices = emptySet()
-                      scope.launch { settleOffsetAnim.snapTo(0f) }
-                      draggedRowKey = entry.rowKey
-                      dragOffsetY = 0f
-                      if (latestHapticEnabled) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                      }
+                      dragViewportY = offset.y
+                      beginEphemeralDrag(entry, 0f)
                     }
                   },
                   onDrag = { change, dragAmount ->
-                    val activeKey = draggedRowKey ?: return@detectDragGesturesAfterLongPress
+                    if (draggedRowKey == null) return@detectDragGesturesAfterLongPress
                     change.consume()
                     dragOffsetY += dragAmount.y
-
-                    val entries = latestEntries
-                    val currentFilteredIdx = entries.indexOfFirst { it.rowKey == activeKey }
-                    val currentEntry = entries.getOrNull(currentFilteredIdx) ?: return@detectDragGesturesAfterLongPress
-                    var anchorOriginalIdx = currentEntry.originalIndex
-
-                    while (dragOffsetY >= rowHeightPx * 0.55f) {
-                      val moved =
-                        latestOnMoveTracksStep(anchorOriginalIdx, 1) ||
-                          (anchorOriginalIdx < queue.lastIndex && run {
-                            latestOnMoveTrack(anchorOriginalIdx, anchorOriginalIdx + 1)
-                            true
-                          })
-                      if (moved) {
-                        anchorOriginalIdx += 1
-                        dragOffsetY -= rowHeightPx
-                        if (latestHapticEnabled) {
-                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                      } else {
-                        break
-                      }
-                    }
-                    while (dragOffsetY <= -rowHeightPx * 0.55f) {
-                      val moved =
-                        latestOnMoveTracksStep(anchorOriginalIdx, -1) ||
-                          (anchorOriginalIdx > 0 && run {
-                            latestOnMoveTrack(anchorOriginalIdx, anchorOriginalIdx - 1)
-                            true
-                          })
-                      if (moved) {
-                        anchorOriginalIdx -= 1
-                        dragOffsetY += rowHeightPx
-                        if (latestHapticEnabled) {
-                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                      } else {
-                        break
-                      }
-                    }
+                    dragViewportY =
+                      (if (dragViewportY.isNaN()) change.position.y else dragViewportY + dragAmount.y)
+                    consumeLocalDragSteps()
                   },
                   onDragEnd = { finalizeDragRelease() },
                   onDragCancel = { finalizeDragRelease() },
                 )
               },
         ) {
-          items(
-            items = filteredEntries,
-            key = { it.rowKey },
-            contentType = { "queue_row" },
-          ) { entry ->
+          itemsIndexed(
+            items = displayEntries,
+            key = { _, entry -> entry.rowKey },
+            contentType = { _, _ -> "queue_row" },
+          ) { displayIndex, entry ->
             val originalIndex = entry.originalIndex
             val track = entry.track
             val isCurrent = originalIndex == currentIndex
             val isSelected = originalIndex in selectedIndices
             val isAnchorDragged = draggedRowKey == entry.rowKey
-            val isDragging = originalIndex in activeDraggingIndices
-            val isSettling = originalIndex in settlingIndices
-            val latestRowOriginalIdx by rememberUpdatedState(originalIndex)
+            val isDragging = originalIndex in activeDraggingOriginals
+            val isSettling = originalIndex in settlingOriginalIndices
+            val latestRowEntry by rememberUpdatedState(entry)
             val rawRowBg =
               if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
             val rowBg =
@@ -484,13 +594,15 @@ fun PlaylistEditorView(
                   .padding(end = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              // Generous 44dp wide × 42dp high immediate-drag left grip (moves whole selection if row is selected)
+              // Generous 44dp wide × 42dp high immediate-drag left grip (120Hz ephemeral reorder + root coords)
+              var gripCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
               Box(
                 modifier =
                   Modifier
                     .width(44.dp)
                     .fillMaxHeight()
                     .systemGestureExclusion()
+                    .onGloballyPositioned { gripCoords = it }
                     .pointerInput(entry.rowKey, canDragReorder) {
                       awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -500,7 +612,7 @@ fun PlaylistEditorView(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull() ?: break
                             if (!change.pressed) {
-                              latestOnTrackClick(latestRowOriginalIdx)
+                              latestOnTrackClick(latestRowEntry.originalIndex)
                               break
                             }
                           }
@@ -508,79 +620,47 @@ fun PlaylistEditorView(
                         }
 
                         down.consume()
-                        var totalDy = 0f
-                        var totalDx = 0f
+                        val c = gripCoords
+                        val downRoot = c?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+                        var prevRootY = downRoot.y
                         var startedDrag = false
-                        var activeAnchorIdx = latestRowOriginalIdx
                         val dragStartSlop = viewConfiguration.touchSlop * 0.5f
 
                         while (true) {
                           val event = awaitPointerEvent()
-                          val change = event.changes.firstOrNull() ?: break
+                          val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
                           if (!change.pressed) {
-                            if (!startedDrag &&
-                              abs(totalDx) < viewConfiguration.touchSlop &&
-                              abs(totalDy) < viewConfiguration.touchSlop
-                            ) {
-                              latestOnTrackClick(activeAnchorIdx)
+                            if (!startedDrag) {
+                              val gc = gripCoords
+                              val upRoot = gc?.takeIf { it.isAttached }?.localToRoot(change.position) ?: downRoot
+                              if (abs(upRoot.x - downRoot.x) < viewConfiguration.touchSlop &&
+                                abs(upRoot.y - downRoot.y) < viewConfiguration.touchSlop
+                              ) {
+                                latestOnTrackClick(latestRowEntry.originalIndex)
+                              }
                             }
                             if (draggedRowKey == entry.rowKey) {
                               finalizeDragRelease()
                             }
                             break
                           }
-                          val dy = change.position.y - change.previousPosition.y
-                          val dx = change.position.x - change.previousPosition.x
-                          totalDy += dy
-                          totalDx += dx
+                          val gc = gripCoords
+                          val curRoot = gc?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
+                          val rootDySincePrev = curRoot.y - prevRootY
+                          prevRootY = curRoot.y
                           change.consume()
 
-                          if (!startedDrag && abs(totalDy) >= dragStartSlop) {
+                          if (!startedDrag && abs(curRoot.y - downRoot.y) >= dragStartSlop) {
                             startedDrag = true
-                            settlingIndices = emptySet()
-                            scope.launch { settleOffsetAnim.snapTo(0f) }
-                            activeAnchorIdx = latestRowOriginalIdx
-                            draggedRowKey = entry.rowKey
-                            dragOffsetY = totalDy
-                            if (latestHapticEnabled) {
-                              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
+                            val wellTopRootY = wellCoords?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y ?: 0f
+                            dragViewportY = curRoot.y - wellTopRootY
+                            beginEphemeralDrag(latestRowEntry, curRoot.y - downRoot.y)
+                            consumeLocalDragSteps()
                           } else if (startedDrag) {
-                            dragOffsetY += dy
-                            while (dragOffsetY >= rowHeightPx * 0.55f) {
-                              val moved =
-                                latestOnMoveTracksStep(activeAnchorIdx, 1) ||
-                                  (activeAnchorIdx < queue.lastIndex && run {
-                                    latestOnMoveTrack(activeAnchorIdx, activeAnchorIdx + 1)
-                                    true
-                                  })
-                              if (moved) {
-                                activeAnchorIdx += 1
-                                dragOffsetY -= rowHeightPx
-                                if (latestHapticEnabled) {
-                                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                              } else {
-                                break
-                              }
-                            }
-                            while (dragOffsetY <= -rowHeightPx * 0.55f) {
-                              val moved =
-                                latestOnMoveTracksStep(activeAnchorIdx, -1) ||
-                                  (activeAnchorIdx > 0 && run {
-                                    latestOnMoveTrack(activeAnchorIdx, activeAnchorIdx - 1)
-                                    true
-                                  })
-                              if (moved) {
-                                activeAnchorIdx -= 1
-                                dragOffsetY += rowHeightPx
-                                if (latestHapticEnabled) {
-                                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                              } else {
-                                break
-                              }
-                            }
+                            dragOffsetY += rootDySincePrev
+                            val wellTopRootY = wellCoords?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y ?: 0f
+                            dragViewportY = curRoot.y - wellTopRootY
+                            consumeLocalDragSteps()
                           }
                         }
                       }
@@ -596,17 +676,19 @@ fun PlaylistEditorView(
                     style = skin.typography.buttonLabel,
                     color = if (isSelected || isCurrent) rowTextColor else skin.playlist.indexNumberText,
                   )
-                  if (isAnchorDragged && activeDraggingIndices.size > 1) {
+                  if (isAnchorDragged && activeDraggingOriginals.size > 1) {
                     Text(
-                      text = "×${activeDraggingIndices.size}",
+                      text = "×${activeDraggingOriginals.size}",
                       style = skin.typography.microLabel,
                       color = skin.vfd.phosphorBright,
                     )
                   }
                 }
               }
+              val displayedNum =
+                if (ephemeralEntries != null) displayIndex + 1 else originalIndex + 1
               Text(
-                text = "${originalIndex + 1}.",
+                text = "$displayedNum.",
                 style = skin.typography.trackRow,
                 color = if (isSelected || isCurrent) rowTextColor else skin.playlist.indexNumberText,
                 maxLines = 1,
@@ -701,7 +783,11 @@ fun PlaylistEditorView(
     }
 
     // Focused 3-Button Winamp Context Bar (ADR-019 / ADR-020: [REM] [MISC] [LIST])
-    if (showBottomActionBar) {
+    CollapsiblePanSlot(
+      isTargetExpanded = showBottomActionBar,
+      progressProvider = bottomActionBarProgressProvider,
+      topGap = 5.dp,
+    ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),

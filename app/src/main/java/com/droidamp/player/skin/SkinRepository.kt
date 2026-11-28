@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -223,6 +224,9 @@ class AndroidSkinRepository internal constructor(
   private val _recoveryNotice = MutableStateFlow<SkinRecoveryNotice?>(null)
   override val recoveryNotice: StateFlow<SkinRecoveryNotice?> = _recoveryNotice.asStateFlow()
 
+  private val _isInitialSkinHydrated = MutableStateFlow(false)
+  override val isInitialSkinHydrated: StateFlow<Boolean> = _isInitialSkinHydrated.asStateFlow()
+
   @Volatile
   private var lastLinkedRoots: List<String> = emptyList()
 
@@ -231,38 +235,49 @@ class AndroidSkinRepository internal constructor(
 
   init {
     scope.launch {
-      stateMutex.withLock {
-        val initialSettings = loadPersistedSettings()
-        _skinSettings.value = initialSettings
+      try {
+        stateMutex.withLock {
+          val initialSettings = loadPersistedSettings()
+          _skinSettings.value = initialSettings
 
-        val discovered = scanSkins(lastLinkedRoots)
-        _availableSkins.value = discovered
+          val discovered = scanSkins(lastLinkedRoots)
+          _availableSkins.value = discovered
 
-        // Cold-Launch Safe-Boot Guard: detect un-cleared boot marker from a previous crash
-        val pendingCrashSkinId = runCatching { preferencesStore.loadPendingBootSkinId() }.getOrNull()
-        if (pendingCrashSkinId != null) {
-          deferredSafBootSkinId = null
-          runCatching { preferencesStore.savePendingBootSkinId(null) }
-          runCatching { preferencesStore.saveActiveSkinId(ClassicDroidAmpSkin.id) }
-          _activeSkin.value = ClassicDroidAmpSkin
-          _recoveryNotice.value =
-            SkinRecoveryNotice.SafeBootReverted(
-              failedSkinId = pendingCrashSkinId,
-              failedSkinName = resolveDisplayNameForId(pendingCrashSkinId, discovered),
-            )
-          return@withLock
+          // Cold-Launch Safe-Boot Guard: detect un-cleared boot marker from a previous crash
+          val pendingCrashSkinId = runCatching { preferencesStore.loadPendingBootSkinId() }.getOrNull()
+          if (pendingCrashSkinId != null) {
+            deferredSafBootSkinId = null
+            runCatching { preferencesStore.savePendingBootSkinId(null) }
+            runCatching { preferencesStore.saveActiveSkinId(ClassicDroidAmpSkin.id) }
+            _activeSkin.value = ClassicDroidAmpSkin
+            _recoveryNotice.value =
+              SkinRecoveryNotice.SafeBootReverted(
+                failedSkinId = pendingCrashSkinId,
+                failedSkinName = resolveDisplayNameForId(pendingCrashSkinId, discovered),
+              )
+            return@withLock
+          }
+
+          val savedId =
+            runCatching { preferencesStore.loadActiveSkinId() }
+              .getOrDefault(ClassicDroidAmpSkin.id)
+          if (savedId == ClassicDroidAmpSkin.id) {
+            _activeSkin.value = ClassicDroidAmpSkin
+          } else if (savedId.startsWith(SAF_PREFIX) && lastLinkedRoots.isEmpty()) {
+            // Wait for linkedRoots hydration before concluding a SAF-stored skin is missing
+            deferredSafBootSkinId = savedId
+          } else {
+            coldBootLoadSkin(savedId, discovered)
+          }
         }
-
-        val savedId =
-          runCatching { preferencesStore.loadActiveSkinId() }
-            .getOrDefault(ClassicDroidAmpSkin.id)
-        if (savedId == ClassicDroidAmpSkin.id) {
-          _activeSkin.value = ClassicDroidAmpSkin
-        } else if (savedId.startsWith(SAF_PREFIX) && lastLinkedRoots.isEmpty()) {
-          // Wait for linkedRoots hydration before concluding a SAF-stored skin is missing
-          deferredSafBootSkinId = savedId
+      } finally {
+        if (deferredSafBootSkinId == null) {
+          _isInitialSkinHydrated.value = true
         } else {
-          coldBootLoadSkin(savedId, discovered)
+          scope.launch {
+            delay(220L)
+            _isInitialSkinHydrated.value = true
+          }
         }
       }
     }
@@ -271,31 +286,37 @@ class AndroidSkinRepository internal constructor(
   override fun refreshSkins(linkedRootUris: List<String>) {
     lastLinkedRoots = linkedRootUris
     scope.launch {
-      stateMutex.withLock {
-        val discovered = scanSkins(linkedRootUris)
-        _availableSkins.value = discovered
+      try {
+        stateMutex.withLock {
+          val discovered = scanSkins(linkedRootUris)
+          _availableSkins.value = discovered
 
-        val deferredId = deferredSafBootSkinId
-        if (deferredId != null) {
-          if (linkedRootUris.isNotEmpty() || discovered.any { it.id == deferredId }) {
-            deferredSafBootSkinId = null
-            coldBootLoadSkin(deferredId, discovered)
+          val deferredId = deferredSafBootSkinId
+          if (deferredId != null) {
+            if (linkedRootUris.isNotEmpty() || discovered.any { it.id == deferredId }) {
+              deferredSafBootSkinId = null
+              coldBootLoadSkin(deferredId, discovered)
+            }
+            return@withLock
           }
-          return@withLock
-        }
 
-        val savedId =
-          runCatching { preferencesStore.loadActiveSkinId() }
-            .getOrDefault(_activeSkin.value.id)
-        if (_activeSkin.value.id != savedId &&
-          _recoveryNotice.value !is SkinRecoveryNotice.SafeBootReverted &&
-          discovered.any { it.id == savedId }
-        ) {
-          applySkinById(
-            skinId = savedId,
-            entries = discovered,
-            emitDiagnosticNotices = false,
-          )
+          val savedId =
+            runCatching { preferencesStore.loadActiveSkinId() }
+              .getOrDefault(_activeSkin.value.id)
+          if (_activeSkin.value.id != savedId &&
+            _recoveryNotice.value !is SkinRecoveryNotice.SafeBootReverted &&
+            discovered.any { it.id == savedId }
+          ) {
+            applySkinById(
+              skinId = savedId,
+              entries = discovered,
+              emitDiagnosticNotices = false,
+            )
+          }
+        }
+      } finally {
+        if (deferredSafBootSkinId == null) {
+          _isInitialSkinHydrated.value = true
         }
       }
     }

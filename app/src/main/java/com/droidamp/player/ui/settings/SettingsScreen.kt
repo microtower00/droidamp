@@ -22,6 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -61,6 +65,14 @@ enum class SettingsRoute {
   ABOUT,
 }
 
+private enum class SettingsAccordion {
+  CONTROLS,
+  MUSIC_LIBRARY,
+  APPEARANCE,
+  AUDIO_PLAYBACK,
+  DATA_ABOUT,
+}
+
 @Composable
 fun SettingsScreen(
   appPreferences: AppPreferences,
@@ -97,6 +109,10 @@ fun SettingsScreen(
   onClearLoudnessCache: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
+  var expandedAccordion by rememberSaveable { mutableStateOf<SettingsAccordion?>(null) }
+  val toggleAccordion: (SettingsAccordion) -> Unit = { target ->
+    expandedAccordion = if (expandedAccordion == target) null else target
+  }
 
   SettingsSubScreenScaffold(
     title = "SETTINGS",
@@ -113,8 +129,24 @@ fun SettingsScreen(
           .padding(horizontal = 8.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      SettingsSectionHeader(title = "CONTROLS")
-      SettingsCardWell {
+      val controlsSummary =
+        buildString {
+          append(
+            if (appPreferences.volumeKeyMode == VolumeKeyMode.INDEPENDENT_DECK) {
+              "Independent Vol"
+            } else {
+              "Sync Vol"
+            },
+          )
+          append(if (appPreferences.hapticFeedbackEnabled) " · Haptics ON" else " · Haptics OFF")
+          append(if (appPreferences.deckGesturesEnabled) " · Gestures ON" else " · Gestures OFF")
+        }
+      SettingsAccordionCard(
+        title = "CONTROLS",
+        summary = controlsSummary,
+        isExpanded = expandedAccordion == SettingsAccordion.CONTROLS,
+        onToggle = { toggleAccordion(SettingsAccordion.CONTROLS) },
+      ) {
         SettingsSegmentedRow(
           title = "Hardware Volume Keys",
           subtitle = "Sync matches Android media volume; Independent controls DroidAmp's deck volume separately.",
@@ -180,8 +212,31 @@ fun SettingsScreen(
         )
       }
 
-      SettingsSectionHeader(title = "MUSIC LIBRARY")
-      SettingsCardWell {
+      val accessibleFolders = managedSafFolders.count { it.isAccessible }
+      val lostFolders = managedSafFolders.count { !it.isAccessible }
+      val libraryActionNeeded =
+        (storageBackend == StorageBackend.SAF && lostFolders > 0) ||
+          (storageBackend != StorageBackend.SAF && !scanState.hasAudioPermission)
+      val librarySummary =
+        buildString {
+          append(
+            if (storageBackend == StorageBackend.SAF) {
+              "Selected Folders ($accessibleFolders)"
+            } else {
+              "All Device Music"
+            },
+          )
+          append(" · ${scanState.cachedTrackCount} tracks")
+          if (scanState.isRefreshing) append(" · Scanning...")
+        }
+      SettingsAccordionCard(
+        title = "MUSIC LIBRARY",
+        summary = librarySummary,
+        badgeText = if (libraryActionNeeded) "ACTION NEEDED" else null,
+        badgeColor = skin.vfd.ledAmber,
+        isExpanded = expandedAccordion == SettingsAccordion.MUSIC_LIBRARY,
+        onToggle = { toggleAccordion(SettingsAccordion.MUSIC_LIBRARY) },
+      ) {
         SettingsSegmentedRow(
           title = "Music Source",
           subtitle = "All Device Music scans your whole device; Selected Folders scans only folders you choose.",
@@ -196,18 +251,16 @@ fun SettingsScreen(
 
         SettingsConditionalSlot(visible = storageBackend == StorageBackend.SAF) {
           SettingsDivider()
-          val accessibleCount = managedSafFolders.count { it.isAccessible }
-          val lostCount = managedSafFolders.count { !it.isAccessible }
           val summary =
             when {
               managedSafFolders.isEmpty() -> "No folders linked yet"
-              lostCount > 0 -> "$accessibleCount active · $lostCount access lost"
-              else -> "$accessibleCount folders linked"
+              lostFolders > 0 -> "$accessibleFolders active · $lostFolders access lost"
+              else -> "$accessibleFolders folders linked"
             }
           SettingsNavRow(
             title = "Manage Folders",
             valueSummary = summary,
-            badgeText = if (lostCount > 0) "ACTION NEEDED" else null,
+            badgeText = if (lostFolders > 0) "ACTION NEEDED" else null,
             badgeColor = skin.vfd.ledAmber,
             onClick = { onNavigate(SettingsRoute.MANAGE_FOLDERS) },
           )
@@ -265,8 +318,12 @@ fun SettingsScreen(
         )
       }
 
-      SettingsSectionHeader(title = "APPEARANCE")
-      SettingsCardWell {
+      SettingsAccordionCard(
+        title = "APPEARANCE",
+        summary = "Skin: $activeSkinName",
+        isExpanded = expandedAccordion == SettingsAccordion.APPEARANCE,
+        onToggle = { toggleAccordion(SettingsAccordion.APPEARANCE) },
+      ) {
         SettingsNavRow(
           title = "Skins",
           valueSummary = activeSkinName,
@@ -274,8 +331,42 @@ fun SettingsScreen(
         )
       }
 
-      SettingsSectionHeader(title = "AUDIO & PLAYBACK")
-      SettingsCardWell {
+      val audiophileSummaryParts = buildList {
+        if (dspSettings.abTrueBypassEnabled) add("A/B Bypass")
+        if (dspSettings.limiterEnabled && AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER) add("Limiter")
+        if (parametricEqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) add("PEQ")
+        if (dspSettings.bs2bPreset != Bs2bPreset.OFF && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
+          add("BS2B ${dspSettings.bs2bPreset.displayName}")
+        }
+        if (usbDacRouteStatus.isUsbDacConnected) {
+          add("DAC ${usbDacRouteStatus.activeMode.name}")
+        } else {
+          add(activeOutputDevice.displayName)
+        }
+      }
+      val transitionLabel =
+        when (appPreferences.trackTransitionMode) {
+          TrackTransitionMode.STANDARD -> "Standard"
+          TrackTransitionMode.GAPLESS -> "Gapless"
+          TrackTransitionMode.CROSSFADE -> "Crossfade ${appPreferences.crossfadeDurationSec}s"
+        }
+      val audioSummary =
+        buildString {
+          append("$transitionLabel · RG ${dspSettings.replayGainMode.name}")
+          if (parametricEqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) {
+            append(" · PEQ ON")
+          }
+          if (dspSettings.bs2bPreset != Bs2bPreset.OFF && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
+            append(" · BS2B")
+          }
+        }
+      SettingsAccordionCard(
+        title = "AUDIO & PLAYBACK",
+        summary = audioSummary,
+        badgeText = if (usbDacRouteStatus.isBitPerfectActive) "BIT-PERFECT" else null,
+        isExpanded = expandedAccordion == SettingsAccordion.AUDIO_PLAYBACK,
+        onToggle = { toggleAccordion(SettingsAccordion.AUDIO_PLAYBACK) },
+      ) {
         SettingsSegmentedRow(
           title = "Track Transition",
           options =
@@ -472,22 +563,9 @@ fun SettingsScreen(
           AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER
         ) {
           SettingsDivider()
-          val audiophileParts = buildList {
-            if (dspSettings.abTrueBypassEnabled) add("A/B Bypass")
-            if (dspSettings.limiterEnabled && AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER) add("Limiter")
-            if (parametricEqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) add("PEQ")
-            if (dspSettings.bs2bPreset != Bs2bPreset.OFF && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
-              add("BS2B ${dspSettings.bs2bPreset.displayName}")
-            }
-            if (usbDacRouteStatus.isUsbDacConnected) {
-              add("DAC ${usbDacRouteStatus.activeMode.name}")
-            } else {
-              add(activeOutputDevice.displayName)
-            }
-          }
           SettingsNavRow(
             title = "Audiophile & DSP",
-            valueSummary = audiophileParts.joinToString(" · "),
+            valueSummary = audiophileSummaryParts.joinToString(" · "),
             badgeText = if (usbDacRouteStatus.isBitPerfectActive) "BIT-PERFECT" else null,
             onClick = { onNavigate(SettingsRoute.AUDIOPHILE_DSP) },
           )
@@ -506,8 +584,12 @@ fun SettingsScreen(
         )
       }
 
-      SettingsSectionHeader(title = "DATA & ABOUT")
-      SettingsCardWell {
+      SettingsAccordionCard(
+        title = "DATA & ABOUT",
+        summary = "Winamp Migration · Backup · GPL-3.0",
+        isExpanded = expandedAccordion == SettingsAccordion.DATA_ABOUT,
+        onToggle = { toggleAccordion(SettingsAccordion.DATA_ABOUT) },
+      ) {
         SettingsNavRow(
           title = "Winamp Migration & Backup",
           valueSummary = "Import or export .ini, .q1, .q2 · Reset defaults",

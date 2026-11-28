@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -52,14 +53,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
@@ -84,6 +87,7 @@ import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.MotionLabRuntime
 import com.droidamp.player.ui.components.ObserveRecomposition
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 import com.droidamp.player.ui.components.rememberReducedMotionEnabled
 import com.droidamp.player.ui.deck.DeckGestureVisualState
 import com.droidamp.player.ui.deck.MainDeckPanel
@@ -100,6 +104,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val FILE_NAME_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
@@ -552,12 +557,15 @@ fun DroidAmpRackScreen(
       val maxPanPx =
         (instrumentHeightPx - statusBarTopPx).coerceIn(1f, (fullHeightPx - minBrowserHeightPx).coerceAtLeast(1f))
 
-      val haptics = LocalHapticFeedback.current
+      val droidHaptics = rememberDroidAmpHaptics(appPreferences.hapticFeedbackEnabled)
       val settingsBumpPx = with(density) { 160.dp.toPx() }
       var settingsPullRawPx by remember { mutableFloatStateOf(0f) }
       var panCloseFromSettings by remember { mutableStateOf(false) }
       var isUserDraggingPan by remember { mutableStateOf(false) }
       var lastObservedExpanded by remember { mutableStateOf(uiState.isSheetExpanded) }
+      var suppressStatePanAnim by remember { mutableStateOf(false) }
+      val panVelocityTracker = remember { VelocityTracker() }
+      var cumulativePanTrackPx by remember { mutableFloatStateOf(0f) }
 
       LaunchedEffect(uiState.isSettingsOpen) {
         if (!uiState.isSettingsOpen) {
@@ -569,8 +577,8 @@ fun DroidAmpRackScreen(
 
       val isPullingPastSettingsBump = uiState.isSettingsOpen && settingsPullRawPx >= settingsBumpPx
       LaunchedEffect(isPullingPastSettingsBump) {
-        if (isPullingPastSettingsBump && appPreferences.hapticFeedbackEnabled) {
-          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (isPullingPastSettingsBump) {
+          droidHaptics.performDetentSnap()
         }
       }
 
@@ -580,6 +588,11 @@ fun DroidAmpRackScreen(
       val panOffsetPx = remember { Animatable(0f) }
 
       LaunchedEffect(uiState.isSheetExpanded, maxPanPx) {
+        if (suppressStatePanAnim) {
+          suppressStatePanAnim = false
+          lastObservedExpanded = uiState.isSheetExpanded
+          return@LaunchedEffect
+        }
         val target = if (uiState.isSheetExpanded) maxPanPx else 0f
         val motion = latestMotionLab
         when {
@@ -620,30 +633,40 @@ fun DroidAmpRackScreen(
 
       // Drag delta is screen-space Y (negative = dragging finger UP -> increases panOffsetPx)
       val onStereoPanDelta: (Float) -> Unit = { dragDeltaY ->
-        isUserDraggingPan = true
-        scope.launch {
-          val effectiveDelta =
-            if (uiState.isSettingsOpen) {
-              val prevRaw = settingsPullRawPx
-              val nextRaw = (prevRaw + dragDeltaY).coerceAtLeast(0f)
-              settingsPullRawPx = nextRaw
-              if (nextRaw < settingsBumpPx && prevRaw < settingsBumpPx) {
-                dragDeltaY * 0.22f
-              } else {
-                dragDeltaY
-              }
+        if (!isUserDraggingPan) {
+          isUserDraggingPan = true
+          panVelocityTracker.resetTracking()
+          cumulativePanTrackPx = panOffsetPx.value
+          panVelocityTracker.addPosition(SystemClock.uptimeMillis(), Offset(0f, cumulativePanTrackPx))
+        }
+        val effectiveDelta =
+          if (uiState.isSettingsOpen) {
+            val prevRaw = settingsPullRawPx
+            val nextRaw = (prevRaw + dragDeltaY).coerceAtLeast(0f)
+            settingsPullRawPx = nextRaw
+            if (nextRaw < settingsBumpPx && prevRaw < settingsBumpPx) {
+              dragDeltaY * 0.22f
             } else {
               dragDeltaY
             }
-          val next = (panOffsetPx.value - effectiveDelta).coerceIn(0f, maxPanPx)
+          } else {
+            dragDeltaY
+          }
+        cumulativePanTrackPx -= effectiveDelta
+        panVelocityTracker.addPosition(SystemClock.uptimeMillis(), Offset(0f, cumulativePanTrackPx))
+        val next = (panOffsetPx.value - effectiveDelta).coerceIn(0f, maxPanPx)
+        scope.launch(Dispatchers.Main.immediate) {
           panOffsetPx.snapTo(next)
         }
       }
 
-      val onStereoPanFinished: (Float, Float) -> Unit = { totalDragY, velocityY ->
+      val onStereoPanFinished: (Float, Float) -> Unit = { totalDragY, fallbackVelocityY ->
         isUserDraggingPan = false
         val motion = latestMotionLab
         val wasInSettings = uiState.isSettingsOpen
+        val trackedVel = panVelocityTracker.calculateVelocity().y
+        val panVelPxPerSec =
+          if (abs(trackedVel) >= 1f) trackedVel else -fallbackVelocityY
         val progress = (panOffsetPx.value / maxPanPx).coerceIn(0f, 1f)
         val shouldExpand =
           if (wasInSettings) {
@@ -651,13 +674,16 @@ fun DroidAmpRackScreen(
             settingsPullRawPx = 0f
             !crossedBump
           } else if (uiState.isSheetExpanded) {
-            val flickDown = motion.rackPanVelocityEnabled && velocityY > 1100f
+            val flickDown = motion.rackPanVelocityEnabled && panVelPxPerSec < -1100f
             !(progress < 0.82f || totalDragY > 80f || flickDown)
           } else {
-            val flickUp = motion.rackPanVelocityEnabled && velocityY < -1100f
+            val flickUp = motion.rackPanVelocityEnabled && panVelPxPerSec > 1100f
             progress > 0.18f || totalDragY < -64f || flickUp
           }
         val target = if (shouldExpand) maxPanPx else 0f
+        if (shouldExpand != uiState.isSheetExpanded) {
+          suppressStatePanAnim = true
+        }
         if (shouldExpand) {
           panCloseFromSettings = false
           viewModel.expandSheetRememberedMode()
@@ -679,7 +705,7 @@ fun DroidAmpRackScreen(
               panOffsetPx.animateTo(
                 targetValue = target,
                 animationSpec = DroidAmpMotion.RackPanSpring,
-                initialVelocity = (-velocityY).coerceIn(-5500f, 5500f),
+                initialVelocity = panVelPxPerSec.coerceIn(-5500f, 5500f),
               )
             else ->
               panOffsetPx.animateTo(
@@ -749,9 +775,7 @@ fun DroidAmpRackScreen(
               },
               onSwipeCommitNext = {
                 viewModel.next()
-                if (latestMotionLab.hapticFeedbackEnabled) {
-                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
+                droidHaptics.performDetentSnap()
                 scope.launch {
                   deckSwipeCharge.snapTo(0f)
                   if (latestMotionLab.reducedMotion) {
@@ -765,9 +789,7 @@ fun DroidAmpRackScreen(
               },
               onSwipeCommitPrev = {
                 viewModel.previous()
-                if (latestMotionLab.hapticFeedbackEnabled) {
-                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
+                droidHaptics.performDetentSnap()
                 scope.launch {
                   deckSwipeCharge.snapTo(0f)
                   if (latestMotionLab.reducedMotion) {
@@ -801,9 +823,7 @@ fun DroidAmpRackScreen(
                   triggerButtonEcho(TransportIconType.PLAY, 75L)
                   showGestureBanner("▶ PLAY", 550L)
                 }
-                if (latestMotionLab.hapticFeedbackEnabled) {
-                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
+                droidHaptics.performDetentSnap()
                 if (!latestMotionLab.reducedMotion) {
                   scope.launch {
                     deckVfdFlash.snapTo(1f)
@@ -821,7 +841,33 @@ fun DroidAmpRackScreen(
                   }
                 }
               },
-            ),
+            )
+            .drawWithContent {
+              drawContent()
+              val charge = deckSwipeCharge.value
+              if (abs(charge) > 0.01f) {
+                val progress = abs(charge).coerceIn(0f, 1f)
+                val topY = statusBarTopPx.coerceIn(0f, size.height)
+                val spanH = (size.height - topY).coerceAtLeast(1f)
+                val barH = spanH * progress
+                val barTop = topY + (spanH - barH) * 0.5f
+                val barW = 3.5.dp.toPx()
+                val glowW = 10.dp.toPx()
+                // Origin edge: swiping Right (Next, charge > 0) fills LEFT edge; swiping Left (Prev) fills RIGHT edge
+                val barLeft = if (charge > 0f) 0f else (size.width - barW).coerceAtLeast(0f)
+                val glowLeft = if (charge > 0f) 0f else (size.width - glowW).coerceAtLeast(0f)
+                drawRect(
+                  color = currentSkin.vfd.phosphorBright.copy(alpha = 0.18f * progress),
+                  topLeft = Offset(glowLeft, barTop),
+                  size = Size(glowW, barH),
+                )
+                drawRect(
+                  color = currentSkin.vfd.phosphorBright,
+                  topLeft = Offset(barLeft, barTop),
+                  size = Size(barW, barH),
+                )
+              }
+            },
       ) {
         Box(modifier = Modifier.fillMaxWidth().statusBarsPadding())
         DeckPlaybackSlot(
@@ -948,6 +994,7 @@ fun DroidAmpRackScreen(
           onDragFinished = onStereoPanFinished,
           canPullDownToCollapse = { panOffsetPx.value > 0.5f },
           isMidPan = { panOffsetPx.value > 0.5f && panOffsetPx.value < maxPanPx - 0.5f },
+          panProgressProvider = { (panOffsetPx.value / maxPanPx).coerceIn(0f, 1f) },
           onSelectMusicFolder = triggerSelectMusicFolder,
           onSwitchSheetMode = viewModel::switchSheetMode,
           onPlaylistTrackClick = viewModel::onPlaylistTrackClick,
@@ -998,7 +1045,7 @@ fun DroidAmpRackScreen(
           hapticFeedbackEnabled = appPreferences.hapticFeedbackEnabled,
           isSettingsOpen = uiState.isSettingsOpen,
           isExitingSettingsArmed = isPullingPastSettingsBump,
-          onOpenSettings = viewModel::openSettings,
+          onOpenSettings = viewModel::toggleSettings,
           settingsContent = { renderSettingsHost() },
         )
       }

@@ -985,6 +985,7 @@ class DroidAmpViewModelTest {
               files.remove(fileName)
             }
           },
+        ioDispatcher = testDispatcher,
       )
     val vm =
       DroidAmpViewModel(
@@ -1022,6 +1023,16 @@ class DroidAmpViewModelTest {
     vm.switchSheetMode(SheetMode.PLAYLIST)
     assertFalse(vm.uiState.value.isSettingsOpen)
     assertEquals(SheetMode.PLAYLIST, vm.uiState.value.sheetMode)
+
+    // Tapping [⚙] again while Settings is open closes Settings and keeps sheet expanded on remembered tab
+    vm.switchSheetMode(SheetMode.LIBRARY)
+    vm.toggleSettings()
+    assertTrue(vm.uiState.value.isSheetExpanded)
+    assertTrue(vm.uiState.value.isSettingsOpen)
+    vm.toggleSettings()
+    assertTrue(vm.uiState.value.isSheetExpanded)
+    assertFalse(vm.uiState.value.isSettingsOpen)
+    assertEquals(SheetMode.LIBRARY, vm.uiState.value.sheetMode)
 
     // Track transition radio + persisted crossfade duration
     vm.setCrossfadeDurationSec(7)

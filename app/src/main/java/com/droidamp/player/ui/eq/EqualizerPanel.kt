@@ -72,8 +72,10 @@ import com.droidamp.player.ui.components.HardwareText
 import com.droidamp.player.ui.components.PhosphorLedIndicator
 import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.recessedBevel
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -103,6 +105,7 @@ fun EqualizerPanel(
   onManagePresetsClick: (() -> Unit)? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   var activeDragReadout by remember { mutableStateOf<String?>(null) }
   var tapResetReadout by remember { mutableStateOf<String?>(null) }
   var tapResetSeq by remember { mutableIntStateOf(0) }
@@ -402,9 +405,21 @@ fun EqualizerPanel(
                         val downPos = down.position
                         var maxMoveSq = 0f
                         val slopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                        var lastPreampHapticDb = Float.NaN
                         val update = { y: Float ->
                           val norm = 1f - (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                           val db = snapHalfDb(WinampEqSpec.MIN_DB + norm * 24f)
+                          if (db != lastPreampHapticDb) {
+                            if (abs(db) < 0.01f ||
+                              abs(db - WinampEqSpec.MAX_DB) < 0.01f ||
+                              abs(db - WinampEqSpec.MIN_DB) < 0.01f
+                            ) {
+                              droidHaptics.performDetentSnap()
+                            } else {
+                              droidHaptics.performPotTick()
+                            }
+                            lastPreampHapticDb = db
+                          }
                           latestPreampChange(db)
                           activeDragReadout = "PREAMP ${formatSignedDb(db)}"
                         }
@@ -431,6 +446,7 @@ fun EqualizerPanel(
                               val now = System.currentTimeMillis()
                               if (now - lastTapUpMs <= viewConfiguration.doubleTapTimeoutMillis) {
                                 lastTapUpMs = 0L
+                                droidHaptics.performDetentSnap()
                                 latestPreampChange(0f)
                                 activeDragReadout = null
                                 tapResetReadout = "PREAMP +0.0DB"
@@ -523,6 +539,8 @@ fun EqualizerPanel(
                         val slopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
                         var lastBand = -1
                         var lastDb = 0f
+                        var lastHapticBand = -1
+                        var lastHapticDb = Float.NaN
 
                         val applyPoint = { x: Float, y: Float ->
                           val colWidth = size.width.coerceAtLeast(1) / WinampEqSpec.BAND_COUNT.toFloat()
@@ -531,9 +549,9 @@ fun EqualizerPanel(
                           val db = snapHalfDb(WinampEqSpec.MIN_DB + norm * 24f)
 
                           // Interpolate intermediate bands during fast horizontal curve drawing
-                          if (lastBand in 0 until WinampEqSpec.BAND_COUNT && kotlin.math.abs(bandIdx - lastBand) > 1) {
+                          if (lastBand in 0 until WinampEqSpec.BAND_COUNT && abs(bandIdx - lastBand) > 1) {
                             val step = if (bandIdx > lastBand) 1 else -1
-                            val totalSteps = kotlin.math.abs(bandIdx - lastBand)
+                            val totalSteps = abs(bandIdx - lastBand)
                             var idx = lastBand + step
                             var stepCount = 1
                             while (idx != bandIdx) {
@@ -544,6 +562,19 @@ fun EqualizerPanel(
                               idx += step
                               stepCount++
                             }
+                          }
+
+                          if (bandIdx != lastHapticBand || db != lastHapticDb) {
+                            if (abs(db) < 0.01f ||
+                              abs(db - WinampEqSpec.MAX_DB) < 0.01f ||
+                              abs(db - WinampEqSpec.MIN_DB) < 0.01f
+                            ) {
+                              droidHaptics.performDetentSnap()
+                            } else {
+                              droidHaptics.performPotTick()
+                            }
+                            lastHapticBand = bandIdx
+                            lastHapticDb = db
                           }
 
                           modifiedBands.add(bandIdx)
@@ -580,6 +611,7 @@ fun EqualizerPanel(
                               if (now - lastTapUpMs <= viewConfiguration.doubleTapTimeoutMillis && lastTapBand == downBand) {
                                 lastTapUpMs = 0L
                                 lastTapBand = -1
+                                droidHaptics.performDetentSnap()
                                 latestBandChange(downBand, 0f)
                                 activeDragReadout = null
                                 tapResetReadout = "${WinampEqSpec.BAND_READOUT_LABELS[downBand]} +0.0DB"
@@ -692,6 +724,7 @@ private fun EqPresetsContextualPopup(
 ) {
   if (!expanded) return
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val popupOffsetPx = with(LocalDensity.current) { 30.dp.roundToPx() }
   val (userList, builtInList) =
     remember(availablePresets, normalizedUserPresetNames) {
@@ -777,6 +810,7 @@ private fun EqPresetsContextualPopup(
                   .background(if (isCurrent) skin.playlist.selectedBackground else skin.vfd.wellBackground)
                   .recessedBevel(skin, thickness = 1.dp)
                   .clickable {
+                    droidHaptics.performSwitchClick()
                     onDismiss()
                     onApplyPreset(preset)
                   }
@@ -838,13 +872,17 @@ private fun PopupActionRow(
   onClick: () -> Unit,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   Box(
     modifier =
       Modifier
         .fillMaxWidth()
         .background(skin.vfd.wellBackground)
         .recessedBevel(skin, thickness = 1.dp)
-        .clickable(onClick = onClick)
+        .clickable {
+          droidHaptics.performSwitchClick()
+          onClick()
+        }
         .padding(horizontal = 8.dp, vertical = 6.dp),
   ) {
     Text(

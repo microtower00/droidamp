@@ -34,6 +34,7 @@ fun SevenSegmentClock(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val shownMs =
     when (displayMode) {
       TimeDisplayMode.ELAPSED -> positionMs.coerceAtLeast(0L)
@@ -62,7 +63,10 @@ fun SevenSegmentClock(
         .width(96.dp)
         .height(30.dp)
         .semantics { contentDescription = "Track timer $formatted" }
-        .clickable(role = Role.Button, onClick = onToggleMode),
+        .clickable(role = Role.Button) {
+          droidHaptics.performSwitchClick()
+          onToggleMode()
+        },
   ) {
     val digitSprites = skin.sprites.clockDigits
     if (digitSprites.size >= 10) {

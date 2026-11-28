@@ -699,6 +699,25 @@ class DroidAmpViewModel(
     }
   }
 
+  fun toggleSettings() {
+    _uiState.update { state ->
+      if (state.isSettingsOpen) {
+        state.copy(
+          isSettingsOpen = false,
+          settingsRoute = SettingsRoute.MAIN,
+          activeMicroMenu = PlaylistMicroMenu.NONE,
+        )
+      } else {
+        state.copy(
+          isSheetExpanded = true,
+          isSettingsOpen = true,
+          settingsRoute = SettingsRoute.MAIN,
+          activeMicroMenu = PlaylistMicroMenu.NONE,
+        )
+      }
+    }
+  }
+
   fun openAudiophileSettings() {
     _uiState.update {
       it.copy(

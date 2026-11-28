@@ -28,8 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,7 +60,7 @@ import com.droidamp.player.ui.components.SevenSegmentClock
 import com.droidamp.player.ui.components.SliderTrackStyle
 import com.droidamp.player.ui.components.VfdStatusGlyph
 import com.droidamp.player.ui.components.VfdVisualizerCanvas
-import kotlin.math.abs
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -146,6 +144,7 @@ fun MainDeckPanel(
   onSignalPathClick: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   var transientMarqueeOverride by remember { mutableStateOf<String?>(null) }
   var isDraggingSeek by remember { mutableStateOf(false) }
   var seekPreviewNorm by remember { mutableStateOf(0f) }
@@ -293,7 +292,10 @@ fun MainDeckPanel(
               Row(
                 modifier =
                   if (AudiophileFeatureFlags.ENABLE_SIGNAL_PATH_INSPECTOR) {
-                    Modifier.clickable(onClick = onSignalPathClick)
+                    Modifier.clickable {
+                      droidHaptics.performSwitchClick()
+                      onSignalPathClick()
+                    }
                   } else {
                     Modifier
                   },
@@ -608,18 +610,6 @@ private fun Modifier.drawVfdGestureFeedback(
 ): Modifier =
   this.drawWithContent {
     drawContent()
-    val charge = state.swipeChargeProvider()
-    if (abs(charge) > 0.01f) {
-      val barW = 2.dp.toPx()
-      val barH = size.height * abs(charge).coerceIn(0f, 1f)
-      val barTop = (size.height - barH) * 0.5f
-      val barLeft = if (charge > 0f) size.width - barW else 0f
-      drawRect(
-        color = skin.vfd.phosphorBright,
-        topLeft = Offset(barLeft, barTop),
-        size = Size(barW, barH),
-      )
-    }
     val flash = state.vfdFlashAlphaProvider()
     if (flash > 0.01f) {
       drawRect(
@@ -640,11 +630,15 @@ private fun ClipIndicatorOverlay(
   }
   if (!isClipped) return
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   Box(
     modifier =
       modifier
         .background(Color(0xDDAA1111))
-        .clickable(onClick = onClearClipIndicator)
+        .clickable {
+          droidHaptics.performSwitchClick()
+          onClearClipIndicator()
+        }
         .padding(horizontal = 3.dp, vertical = 1.dp),
   ) {
     Text(

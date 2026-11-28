@@ -1,5 +1,15 @@
 package com.droidamp.player.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,20 +33,22 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.ui.components.BackArrowHardwareGlyph
 import com.droidamp.player.ui.components.BeveledButton
 import com.droidamp.player.ui.components.BeveledLedToggleButton
-import com.droidamp.player.ui.components.ChassisTitleBar
-import com.droidamp.player.ui.components.HardwarePanel
 import com.droidamp.player.ui.components.HardwareText
 import com.droidamp.player.ui.components.HorizontalHardwareSlider
+import com.droidamp.player.ui.components.LocalMotionLab
+import com.droidamp.player.ui.components.PhosphorLedIndicator
 import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.SliderTrackStyle
 import com.droidamp.player.ui.components.raisedBevel
 import com.droidamp.player.ui.components.recessedBevel
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 
 data class SegmentedOption<T>(
   val value: T,
@@ -87,6 +99,7 @@ fun SettingsSubScreenScaffold(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   Column(modifier = modifier.fillMaxSize()) {
     if (showSubHeader) {
       RecessedWell(
@@ -106,7 +119,10 @@ fun SettingsSubScreenScaffold(
                   .size(width = 26.dp, height = 22.dp)
                   .background(skin.bevel.buttonFace)
                   .raisedBevel(skin, thickness = 1.dp)
-                  .clickable(onClick = onBack),
+                  .clickable {
+                    droidHaptics.performSwitchClick()
+                    onBack()
+                  },
               contentAlignment = Alignment.Center,
             ) {
               BackArrowHardwareGlyph(tint = skin.bevel.buttonText, glyphSize = 11.dp)
@@ -298,6 +314,7 @@ fun <T> SettingsRadioGroup(
   subtitle: String? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   Column(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -327,7 +344,10 @@ fun <T> SettingsRadioGroup(
               .height(30.dp)
               .background(if (isSelected) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
               .raisedBevel(skin, pressed = isSelected)
-              .clickable { onSelect(opt.value) }
+              .clickable {
+                droidHaptics.performSwitchClick()
+                onSelect(opt.value)
+              }
               .padding(horizontal = 6.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
@@ -411,11 +431,15 @@ fun SettingsNavRow(
   actionLabel: String = ">",
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   Row(
     modifier =
       modifier
         .fillMaxWidth()
-        .clickable(onClick = onClick)
+        .clickable {
+          droidHaptics.performSwitchClick()
+          onClick()
+        }
         .padding(vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -460,5 +484,116 @@ fun SettingsNavRow(
       modifier = Modifier.height(26.dp),
       contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
     )
+  }
+}
+
+@Composable
+fun SettingsAccordionCard(
+  title: String,
+  summary: String,
+  isExpanded: Boolean,
+  onToggle: () -> Unit,
+  modifier: Modifier = Modifier,
+  badgeText: String? = null,
+  badgeColor: Color? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  val skin = LocalDroidAmpSkin.current
+  val motionLab = LocalMotionLab.current
+  val droidHaptics = rememberDroidAmpHaptics()
+
+  Column(modifier = modifier.fillMaxWidth()) {
+    Row(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .background(if (isExpanded) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
+          .raisedBevel(skin, pressed = isExpanded)
+          .clickable {
+            droidHaptics.performSwitchClick()
+            onToggle()
+          }
+          .padding(horizontal = 8.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      PhosphorLedIndicator(
+        lit = isExpanded,
+        width = 5.dp,
+        height = 10.dp,
+      )
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = title.uppercase(),
+            style = skin.typography.buttonLabel,
+            color = if (isExpanded) skin.bevel.buttonTextActive else skin.vfd.phosphorPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          if (!badgeText.isNullOrBlank()) {
+            Text(
+              text = badgeText.uppercase(),
+              style = skin.typography.microLabel,
+              color = badgeColor ?: skin.vfd.ledAmber,
+              maxLines = 1,
+            )
+          }
+        }
+        Text(
+          text = summary,
+          style = skin.typography.microLabel,
+          color = skin.vfd.phosphorDim,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Text(
+        text = if (isExpanded) "▼" else "▶",
+        style = skin.typography.microLabel,
+        color = if (isExpanded) skin.vfd.phosphorBright else skin.chassis.labelMuted,
+      )
+    }
+
+    AnimatedVisibility(
+      visible = isExpanded,
+      enter =
+        if (motionLab.reducedMotion) {
+          EnterTransition.None
+        } else {
+          expandVertically(
+            animationSpec =
+              spring(
+                dampingRatio = 0.95f,
+                stiffness = 950f,
+                visibilityThreshold = IntSize.VisibilityThreshold,
+              ),
+          ) + fadeIn(tween(durationMillis = 110))
+        },
+      exit =
+        if (motionLab.reducedMotion) {
+          ExitTransition.None
+        } else {
+          shrinkVertically(
+            animationSpec =
+              spring(
+                dampingRatio = 0.95f,
+                stiffness = 1050f,
+                visibilityThreshold = IntSize.VisibilityThreshold,
+              ),
+          ) + fadeOut(tween(durationMillis = 90))
+        },
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(4.dp))
+        SettingsCardWell(content = content)
+      }
+    }
   }
 }

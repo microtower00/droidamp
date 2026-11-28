@@ -2,6 +2,8 @@ package com.droidamp.player
 
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,7 +18,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.PlaybackStatus
-import com.droidamp.player.skin.ClassicDroidAmpSkin
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.storage.AppPreferences
 import com.droidamp.player.storage.KeepScreenOnMode
@@ -37,9 +38,30 @@ class MainActivity : ComponentActivity() {
     )
 
     val appContainer = DroidAmpAppContainer.getInstance(applicationContext)
+    val skinRepo = appContainer.skinRepository
+    val bootStartMs = SystemClock.uptimeMillis()
+    val decorView = window.decorView
+    decorView.viewTreeObserver.addOnPreDrawListener(
+      object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+          val ready =
+            skinRepo.isInitialSkinHydrated.value ||
+              (SystemClock.uptimeMillis() - bootStartMs) >= MAX_SKIN_HYDRATE_WAIT_MS
+          if (ready) {
+            if (decorView.viewTreeObserver.isAlive) {
+              decorView.viewTreeObserver.removeOnPreDrawListener(this)
+            }
+            return true
+          }
+          decorView.postInvalidateOnAnimation()
+          return false
+        }
+      },
+    )
 
     setContent {
-      CompositionLocalProvider(LocalDroidAmpSkin provides ClassicDroidAmpSkin) {
+      val activeSkin by skinRepo.activeSkin.collectAsStateWithLifecycle()
+      CompositionLocalProvider(LocalDroidAmpSkin provides activeSkin) {
         val rackViewModel: DroidAmpViewModel = viewModel(factory = appContainer.viewModelFactory())
         KeepScreenOnRoot(
           appPreferencesFlow = rackViewModel.appPreferences,
@@ -56,6 +78,10 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+  }
+
+  private companion object {
+    const val MAX_SKIN_HYDRATE_WAIT_MS = 240L
   }
 }
 

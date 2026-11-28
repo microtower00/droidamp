@@ -317,39 +317,41 @@ fun AudiophileSettingsScreen(
   if (showBitPerfectConfirmDialog) {
     Dialog(onDismissRequest = { showBitPerfectConfirmDialog = false }) {
       HardwarePanel(modifier = Modifier.fillMaxWidth()) {
-        ChassisTitleBar(title = "EAR-SAFETY WARNING // BIT-PERFECT USB")
-        Column(
-          modifier = Modifier.fillMaxWidth().padding(10.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          RecessedWell(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+          ChassisTitleBar(title = "EAR-SAFETY WARNING // BIT-PERFECT USB")
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Text(
-              text =
-                "Bit-Perfect USB bypasses DroidAmp's software volume, ReplayGain, EQ, PEQ, Crossfeed, and Limiter to stream raw 0 dBFS digital audio directly to compatible Android 14+ USB DACs.\n\nLower your external DAC/amp volume before confirming.",
-              style = skin.typography.microLabel,
-              color = skin.vfd.ledAmber,
-            )
-          }
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            BeveledButton(
-              label = "CANCEL",
-              onClick = { showBitPerfectConfirmDialog = false },
-              modifier = Modifier.weight(1f).height(28.dp),
-            )
-            BeveledButton(
-              label = "ENABLE BIT-PERFECT",
-              onClick = {
-                showBitPerfectConfirmDialog = false
-                onSetUsbDacOutputMode(UsbDacOutputMode.BIT_PERFECT_USB)
-              },
-              modifier = Modifier.weight(1f).height(28.dp),
-            )
+            RecessedWell(
+              modifier = Modifier.fillMaxWidth(),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            ) {
+              Text(
+                text =
+                  "Bit-Perfect USB bypasses DroidAmp's software volume, ReplayGain, EQ, PEQ, Crossfeed, and Limiter to stream raw 0 dBFS digital audio directly to compatible Android 14+ USB DACs.\n\nLower your external DAC/amp volume before confirming.",
+                style = skin.typography.microLabel,
+                color = skin.vfd.ledAmber,
+              )
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              BeveledButton(
+                label = "CANCEL",
+                onClick = { showBitPerfectConfirmDialog = false },
+                modifier = Modifier.weight(1f).height(28.dp),
+              )
+              BeveledButton(
+                label = "ENABLE BIT-PERFECT",
+                onClick = {
+                  showBitPerfectConfirmDialog = false
+                  onSetUsbDacOutputMode(UsbDacOutputMode.BIT_PERFECT_USB)
+                },
+                modifier = Modifier.weight(1f).height(28.dp),
+              )
+            }
           }
         }
       }

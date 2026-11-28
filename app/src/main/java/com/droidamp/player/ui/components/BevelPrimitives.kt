@@ -51,9 +51,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -486,18 +484,19 @@ fun PhosphorLedIndicator(
 private fun rememberKeyPressTravel(
   interactionSource: InteractionSource,
   enablePressHaptic: Boolean,
+  enabled: Boolean = true,
 ): () -> Float {
   val motionLab = LocalMotionLab.current
-  val haptics = LocalHapticFeedback.current
+  val droidHaptics = rememberDroidAmpHaptics(enabled = motionLab.tactilePressHapticsEnabled)
   val pressTravel = remember { Animatable(0f) }
 
-  LaunchedEffect(interactionSource, motionLab.tactileSwitchesEnabled, motionLab.tactilePressHapticsEnabled, enablePressHaptic) {
+  LaunchedEffect(interactionSource, motionLab.tactileSwitchesEnabled, enablePressHaptic, enabled) {
     coroutineScope {
       interactionSource.interactions.collect { interaction ->
         when (interaction) {
           is PressInteraction.Press -> {
-            if (enablePressHaptic && motionLab.tactilePressHapticsEnabled) {
-              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (enabled && enablePressHaptic) {
+              droidHaptics.performSwitchClick()
             }
             launch {
               if (motionLab.tactileSwitchesEnabled) {
@@ -537,12 +536,12 @@ fun BeveledButton(
   spriteNormal: ImageBitmap? = null,
   spritePressed: ImageBitmap? = null,
   contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-  enablePressHaptic: Boolean = false,
+  enablePressHaptic: Boolean = true,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
-  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = enabled)
 
   if (spriteNormal != null) {
     val activeSprite = if (isPressed && spritePressed != null) spritePressed else spriteNormal
@@ -611,14 +610,14 @@ fun BeveledIconButton(
   highlighted: Boolean = false,
   glyphSize: Dp = 14.dp,
   contentPadding: PaddingValues = PaddingValues(0.dp),
-  enablePressHaptic: Boolean = false,
+  enablePressHaptic: Boolean = true,
   forcePressed: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val effectivelyPressed = isPressed || forcePressed
-  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = enabled)
   val spriteNormal = skin.sprites.transportNormal[icon]
   val spritePressed = skin.sprites.transportPressed[icon] ?: spriteNormal
 
@@ -691,13 +690,13 @@ fun BeveledLedToggleButton(
   spriteOff: ImageBitmap? = null,
   spriteOn: ImageBitmap? = null,
   enabled: Boolean = true,
-  enablePressHaptic: Boolean = false,
+  enablePressHaptic: Boolean = true,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
-  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = enabled)
 
   val activeSprite = if (checked) (spriteOn ?: spriteOff) else spriteOff
   if (activeSprite != null) {
@@ -783,6 +782,7 @@ fun RetroMicroMenuPopup(
 ) {
   if (!expanded) return
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val verticalOffsetPx = with(LocalDensity.current) { (-38).dp.roundToPx() }
   Popup(
     alignment = Alignment.BottomCenter,
@@ -827,6 +827,7 @@ fun RetroMicroMenuPopup(
                 .background(skin.vfd.wellBackground)
                 .recessedBevel(skin, thickness = 1.dp)
                 .clickable {
+                  droidHaptics.performSwitchClick()
                   onDismiss()
                   action.onClick()
                 }
@@ -874,12 +875,12 @@ fun SettingsGearButton(
   highlighted: Boolean = false,
   glyphSize: Dp = 13.dp,
   contentDescription: String = "Settings",
-  enablePressHaptic: Boolean = false,
+  enablePressHaptic: Boolean = true,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
-  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic)
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = true)
   val spriteNormal = skin.sprites.mobileSettingsGearNormal
   val spritePressed = skin.sprites.mobileSettingsGearPressed
 

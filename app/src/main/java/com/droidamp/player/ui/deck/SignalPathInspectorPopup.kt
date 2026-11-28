@@ -43,118 +43,120 @@ fun SignalPathInspectorPopup(
 
   Dialog(onDismissRequest = onDismiss) {
     HardwarePanel(modifier = Modifier.fillMaxWidth()) {
-      ChassisTitleBar(
-        title = "DROIDAMP // SIGNAL PATH INSPECTOR",
-      )
-      Column(
-        modifier = Modifier.fillMaxWidth().padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        RecessedWell(
-          modifier = Modifier.fillMaxWidth(),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+      Column(modifier = Modifier.fillMaxWidth()) {
+        ChassisTitleBar(
+          title = "DROIDAMP // SIGNAL PATH INSPECTOR",
+        )
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SignalHopRow(
-              hopIndex = "1. SOURCE",
-              summary = snapshot.sourceSummary,
-              highlightColor = skin.vfd.phosphorPrimary,
-            )
-            Box(
-              modifier = Modifier.fillMaxWidth().height(1.dp).background(skin.chassis.divider),
-            )
-            SignalHopRow(
-              hopIndex = "2. DSP ENGINE",
-              summary = snapshot.dspBusSummary,
-              detail =
-                if (snapshot.dspStages.isNotEmpty()) {
-                  snapshot.dspStages.joinToString("  •  ")
-                } else {
-                  "NO ACTIVE PROCESSING"
-                },
-              highlightColor =
-                when {
-                  snapshot.isBitPerfectActive -> skin.vfd.phosphorBright
-                  snapshot.isAbBypassActive -> skin.vfd.ledAmber
-                  else -> skin.vfd.phosphorPrimary
-                },
-            )
-            Box(
-              modifier = Modifier.fillMaxWidth().height(1.dp).background(skin.chassis.divider),
-            )
-            SignalHopRow(
-              hopIndex = "3. OUTPUT SINK",
-              summary = snapshot.outputSummary,
-              detail = if (snapshot.isVolumeFixed) "FIXED HARDWARE VOLUME" else null,
-              highlightColor =
-                if (snapshot.isVolumeFixed) skin.vfd.ledAmber else skin.vfd.phosphorPrimary,
-            )
-          }
-        }
-
-        // Inline Loudness-Matched A/B True Bypass strip
-        RecessedWell(
-          modifier = Modifier.fillMaxWidth(),
-          backgroundColor = skin.chassis.panelSurfaceAlt,
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            HardwareText(
-              text =
-                if (snapshot.isBitPerfectActive) {
-                  "BIT-PERFECT ACTIVE (DSP BYPASSED BY USB MIXER)"
-                } else {
-                  "INSTANT A/B COMPARISON"
-                },
-            )
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              BeveledLedToggleButton(
-                label = if (abTrueBypassEnabled) "BYPASS ON" else "A/B BYPASS",
-                checked = abTrueBypassEnabled,
-                onClick = { onToggleAbBypass(!abTrueBypassEnabled) },
-                enabled = !snapshot.isBitPerfectActive,
-                enablePressHaptic = true,
-                modifier = Modifier.weight(1f).height(28.dp),
+          RecessedWell(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+          ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              SignalHopRow(
+                hopIndex = "1. SOURCE",
+                summary = snapshot.sourceSummary,
+                highlightColor = skin.vfd.phosphorPrimary,
               )
-              BeveledLedToggleButton(
-                label = "LEVEL MATCH",
-                checked = abBypassLoudnessMatched,
-                onClick = { onToggleAbLoudnessMatch(!abBypassLoudnessMatched) },
-                enabled = !snapshot.isBitPerfectActive,
-                enablePressHaptic = true,
-                modifier = Modifier.weight(1f).height(28.dp),
+              Box(
+                modifier = Modifier.fillMaxWidth().height(1.dp).background(skin.chassis.divider),
+              )
+              SignalHopRow(
+                hopIndex = "2. DSP ENGINE",
+                summary = snapshot.dspBusSummary,
+                detail =
+                  if (snapshot.dspStages.isNotEmpty()) {
+                    snapshot.dspStages.joinToString("  •  ")
+                  } else {
+                    "NO ACTIVE PROCESSING"
+                  },
+                highlightColor =
+                  when {
+                    snapshot.isBitPerfectActive -> skin.vfd.phosphorBright
+                    snapshot.isAbBypassActive -> skin.vfd.ledAmber
+                    else -> skin.vfd.phosphorPrimary
+                  },
+              )
+              Box(
+                modifier = Modifier.fillMaxWidth().height(1.dp).background(skin.chassis.divider),
+              )
+              SignalHopRow(
+                hopIndex = "3. OUTPUT SINK",
+                summary = snapshot.outputSummary,
+                detail = if (snapshot.isVolumeFixed) "FIXED HARDWARE VOLUME" else null,
+                highlightColor =
+                  if (snapshot.isVolumeFixed) skin.vfd.ledAmber else skin.vfd.phosphorPrimary,
               )
             }
           }
-        }
 
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          if (onOpenAudiophileSettings != null) {
-            BeveledButton(
-              label = "AUDIOPHILE DSP",
-              onClick = {
-                onDismiss()
-                onOpenAudiophileSettings()
-              },
-              modifier = Modifier.weight(1f).height(28.dp),
-            )
-          } else {
-            Spacer(Modifier.weight(1f))
+          // Inline Loudness-Matched A/B True Bypass strip
+          RecessedWell(
+            modifier = Modifier.fillMaxWidth(),
+            backgroundColor = skin.chassis.panelSurfaceAlt,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+          ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              HardwareText(
+                text =
+                  if (snapshot.isBitPerfectActive) {
+                    "BIT-PERFECT ACTIVE (DSP BYPASSED BY USB MIXER)"
+                  } else {
+                    "INSTANT A/B COMPARISON"
+                  },
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                BeveledLedToggleButton(
+                  label = if (abTrueBypassEnabled) "BYPASS ON" else "A/B BYPASS",
+                  checked = abTrueBypassEnabled,
+                  onClick = { onToggleAbBypass(!abTrueBypassEnabled) },
+                  enabled = !snapshot.isBitPerfectActive,
+                  enablePressHaptic = true,
+                  modifier = Modifier.weight(1f).height(28.dp),
+                )
+                BeveledLedToggleButton(
+                  label = "LEVEL MATCH",
+                  checked = abBypassLoudnessMatched,
+                  onClick = { onToggleAbLoudnessMatch(!abBypassLoudnessMatched) },
+                  enabled = !snapshot.isBitPerfectActive,
+                  enablePressHaptic = true,
+                  modifier = Modifier.weight(1f).height(28.dp),
+                )
+              }
+            }
           }
-          BeveledButton(
-            label = "CLOSE",
-            onClick = onDismiss,
-            modifier = Modifier.height(28.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            if (onOpenAudiophileSettings != null) {
+              BeveledButton(
+                label = "AUDIOPHILE DSP",
+                onClick = {
+                  onDismiss()
+                  onOpenAudiophileSettings()
+                },
+                modifier = Modifier.weight(1f).height(28.dp),
+              )
+            } else {
+              Spacer(Modifier.weight(1f))
+            }
+            BeveledButton(
+              label = "CLOSE",
+              onClick = onDismiss,
+              modifier = Modifier.height(28.dp),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            )
+          }
         }
       }
     }

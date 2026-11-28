@@ -57,6 +57,7 @@ fun VfdVisualizerCanvas(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val vis = skin.visualizer
 
   val ledRowColors =
@@ -75,7 +76,10 @@ fun VfdVisualizerCanvas(
       modifier
         .fillMaxSize()
         .semantics { contentDescription = "Visualizer mode ${mode.name}" }
-        .clickable(role = Role.Button, onClick = onCycleMode)
+        .clickable(role = Role.Button) {
+          droidHaptics.performSwitchClick()
+          onCycleMode()
+        }
         .drawWithCache {
           val w = size.width.roundToInt().coerceAtLeast(1)
           val h = size.height.roundToInt().coerceAtLeast(1)
