@@ -17,6 +17,7 @@ interface DecodedSkinBitmap {
   val width: Int
   val height: Int
   fun pixelArgb(x: Int, y: Int): Int
+  fun recycle() {}
 }
 
 /**

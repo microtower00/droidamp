@@ -12,11 +12,13 @@ class AutoEqMatcher : AutoEqPresetResolver {
     rules: List<AutoEqRule>,
     availablePresets: List<EqPreset>,
   ): EqPreset? {
+    if (rules.isEmpty() && availablePresets.isEmpty()) return null
+
     val normUri = normalizeUriOrPath(track.uriString)
     val normDecodedUri = normalizeUriOrPath(percentDecode(track.uriString))
+    val hasDecodedDiff = normDecodedUri != normUri
     val normFolder = normalizeFolderPath(track.folderPath)
-    val normFileName = track.fileName.trim().replace('\\', '/').substringAfterLast('/')
-      .lowercase(Locale.ROOT)
+    val normFileName = normalizeFileName(track.fileName)
     val normFileStem = normFileName.substringBeforeLast('.')
     val normFullPath =
       when {
@@ -26,122 +28,216 @@ class AutoEqMatcher : AutoEqPresetResolver {
       }
     val normTitle = track.title.trim().lowercase(Locale.ROOT)
     val normDisplayLabel = track.displayLabel.trim().lowercase(Locale.ROOT)
+    val checkTitles = normTitle.isNotEmpty() || normDisplayLabel.isNotEmpty()
 
-    val validRules =
-      rules.mapNotNull { rule ->
-        val rawTitleKey = rule.pattern.trim().lowercase(Locale.ROOT)
-        val rawNorm = normalizeUriOrPath(rule.pattern)
-        val trimmed = rawNorm.trim('/')
-        if (trimmed.isEmpty()) null else NormalizedRule(rawNorm, trimmed, rawTitleKey, rule.preset)
-      }
+    if (rules.isNotEmpty()) {
+      var tier1aDecodedMatch: EqPreset? = null
+      var tier1bFullMatch: EqPreset? = null
+      var tier1bPartialMatch: EqPreset? = null
+      var bestPartialLen = -1
+      var tier1cMatch: EqPreset? = null
+      var tier1dMatch: EqPreset? = null
+      var tier2Match: EqPreset? = null
+      var bestFolderRank = 0
+      var bestFolderLen = -1
+      var tier3Match: EqPreset? = null
 
-    // Tier 1: Exact URI / full path / filename / filename stem.
-    // Sub-priority 1a: Exact URI.
-    if (normUri.isNotEmpty()) {
-      validRules.firstOrNull { it.rawNorm == normUri }?.let { return it.preset }
-      if (normDecodedUri != normUri) {
-        validRules.firstOrNull { it.rawNorm == normDecodedUri }?.let { return it.preset }
-      }
-    }
+      val sb = StringBuilder(96)
+      for (i in rules.indices) {
+        val rule = rules[i]
+        val rawNorm = normalizeUriOrPath(rule.pattern, sb)
+        val trimmed = trimOuterSlashes(rawNorm)
+        if (trimmed.isEmpty()) continue
 
-    // Sub-priority 1b: Exact full relative path, then longest partial path suffix (order-independent).
-    if (normFullPath.isNotEmpty()) {
-      validRules.firstOrNull { it.trimmed == normFullPath }?.let { return it.preset }
-    }
-
-    val bestPartialPathMatch =
-      validRules
-        .mapIndexedNotNull { index, rule ->
-          val matchesFileName = normFileName.isEmpty() || rule.trimmed.endsWith("/$normFileName")
-          if (!rule.trimmed.contains('/') || !matchesFileName) return@mapIndexedNotNull null
-          val matchesFullPath =
-            normFullPath.isNotEmpty() && normFullPath.endsWith("/${rule.trimmed}")
-          val matchesUri =
-            normUri.isNotEmpty() &&
-              (normUri.endsWith("/${rule.trimmed}") ||
-                normDecodedUri.endsWith("/${rule.trimmed}") ||
-                normDecodedUri.endsWith(":${rule.trimmed}"))
-          if (!matchesFullPath && !matchesUri) return@mapIndexedNotNull null
-          PathMatchCandidate(rule.trimmed.length, index, rule.preset)
-        }
-        .maxWithOrNull(
-          compareBy<PathMatchCandidate> { it.patternLength }
-            .thenByDescending { it.ruleIndex },
-        )
-    if (bestPartialPathMatch != null) return bestPartialPathMatch.preset
-
-    // Sub-priority 1c: Exact filename with extension.
-    if (normFileName.isNotEmpty()) {
-      validRules.firstOrNull { it.trimmed == normFileName }?.let { return it.preset }
-    }
-
-    // Sub-priority 1d: Exact filename stem without extension.
-    if (normFileStem.isNotEmpty()) {
-      validRules.firstOrNull { it.trimmed == normFileStem }?.let { return it.preset }
-    }
-
-    // Tier 2: Folder path match (deepest / most-specific folder rule wins).
-    if (normFolder.isNotEmpty()) {
-      val bestFolderMatch =
-        validRules
-          .mapIndexedNotNull { index, rule ->
-            val rank =
-              when {
-                normFolder == rule.trimmed -> 3
-                normFolder.endsWith("/${rule.trimmed}") -> 2
-                normFolder.startsWith("${rule.trimmed}/") -> 1
-                else -> 0
-              }
-            if (rank == 0) null else FolderMatchCandidate(rank, rule.trimmed.length, index, rule.preset)
+        // Tier 1a: Exact URI (highest priority — immediate return on first hit)
+        if (normUri.isNotEmpty()) {
+          if (rawNorm == normUri) return rule.preset
+          if (tier1aDecodedMatch == null && hasDecodedDiff && rawNorm == normDecodedUri) {
+            tier1aDecodedMatch = rule.preset
+            continue
           }
-          .maxWithOrNull(
-            compareBy<FolderMatchCandidate> { it.rank }
-              .thenBy { it.patternLength }
-              .thenByDescending { it.ruleIndex },
-          )
-      if (bestFolderMatch != null) return bestFolderMatch.preset
-    }
+        }
+        if (tier1aDecodedMatch != null) continue
 
-    // Tier 3: Title / Display label exact match in rules.
-    if (normTitle.isNotEmpty() || normDisplayLabel.isNotEmpty()) {
-      validRules.firstOrNull { rule ->
-        val titleKey = rule.rawTitleKey
-        (normTitle.isNotEmpty() && titleKey == normTitle) ||
-          (normDisplayLabel.isNotEmpty() && titleKey == normDisplayLabel)
-      }?.let { return it.preset }
+        // Tier 1b: Exact full relative path
+        if (tier1bFullMatch == null && normFullPath.isNotEmpty() && trimmed == normFullPath) {
+          tier1bFullMatch = rule.preset
+        }
+
+        // Tier 1b (partial suffix): only needed if exact full path hasn't matched
+        if (tier1bFullMatch == null && trimmed.length > bestPartialLen && '/' in trimmed) {
+          val matchesFileName = normFileName.isEmpty() || endsWithSlashSegment(trimmed, normFileName)
+          if (matchesFileName) {
+            val matchesFullPath = normFullPath.isNotEmpty() && endsWithSlashSegment(normFullPath, trimmed)
+            val matchesUri =
+              normUri.isNotEmpty() &&
+                (endsWithSlashSegment(normUri, trimmed) ||
+                  endsWithSlashSegment(normDecodedUri, trimmed) ||
+                  endsWithColonSegment(normDecodedUri, trimmed))
+            if (matchesFullPath || matchesUri) {
+              bestPartialLen = trimmed.length
+              tier1bPartialMatch = rule.preset
+            }
+          }
+        }
+
+        if (tier1bPartialMatch == null && tier1bFullMatch == null) {
+          // Tier 1c: Exact filename with extension
+          if (tier1cMatch == null && normFileName.isNotEmpty() && trimmed == normFileName) {
+            tier1cMatch = rule.preset
+          }
+          // Tier 1d: Exact filename stem without extension
+          if (tier1cMatch == null && tier1dMatch == null && normFileStem.isNotEmpty() && trimmed == normFileStem) {
+            tier1dMatch = rule.preset
+          }
+          if (tier1cMatch == null && tier1dMatch == null) {
+            // Tier 2: Folder path match
+            if (normFolder.isNotEmpty()) {
+              val rank =
+                when {
+                  normFolder == trimmed -> 3
+                  endsWithSlashSegment(normFolder, trimmed) -> 2
+                  startsWithSegmentSlash(normFolder, trimmed) -> 1
+                  else -> 0
+                }
+              if (rank > bestFolderRank || (rank == bestFolderRank && rank > 0 && trimmed.length > bestFolderLen)) {
+                bestFolderRank = rank
+                bestFolderLen = trimmed.length
+                tier2Match = rule.preset
+              }
+            }
+            // Tier 3: Title / Display label exact match
+            if (checkTitles && tier2Match == null && tier3Match == null) {
+              val titleKey = rule.pattern.trim().lowercase(Locale.ROOT)
+              if ((normTitle.isNotEmpty() && titleKey == normTitle) ||
+                (normDisplayLabel.isNotEmpty() && titleKey == normDisplayLabel)
+              ) {
+                tier3Match = rule.preset
+              }
+            }
+          }
+        }
+      }
+
+      tier1aDecodedMatch?.let { return it }
+      tier1bFullMatch?.let { return it }
+      tier1bPartialMatch?.let { return it }
+      tier1cMatch?.let { return it }
+      tier1dMatch?.let { return it }
+      tier2Match?.let { return it }
+      tier3Match?.let { return it }
     }
 
     // Tier 4: Exact folder-leaf match in availablePresets (excluding FLAT and CUSTOM).
     val folderLeaf = normFolder.substringAfterLast('/')
     if (folderLeaf.isNotEmpty()) {
-      availablePresets.firstOrNull { preset ->
+      for (i in availablePresets.indices) {
+        val preset = availablePresets[i]
         val presetName = preset.name.trim().lowercase(Locale.ROOT)
-        presetName != "flat" && presetName != "custom" && presetName == folderLeaf
-      }?.let { return it }
+        if (presetName != "flat" && presetName != "custom" && presetName == folderLeaf) {
+          return preset
+        }
+      }
     }
 
     return null
   }
 
   private fun normalizeFolderPath(raw: String): String =
-    normalizeUriOrPath(raw).trim('/')
+    trimOuterSlashes(normalizeUriOrPath(raw))
 
-  private fun normalizeUriOrPath(raw: String): String {
-    val trimmed = raw.trim()
-    val schemeMatch = URI_SCHEME_PREFIX_REGEX.find(trimmed)
-    return if (schemeMatch != null) {
-      val schemeEnd = schemeMatch.range.last + 1
-      val prefix = trimmed.substring(0, schemeEnd).lowercase(Locale.ROOT)
-      val rest =
-        MULTI_SLASH_REGEX.replace(
-          trimmed.substring(schemeEnd).replace('\\', '/').lowercase(Locale.ROOT),
-          "/",
-        )
-      prefix + rest
-    } else {
-      val replaced = trimmed.replace('\\', '/').lowercase(Locale.ROOT)
-      MULTI_SLASH_REGEX.replace(replaced, "/")
+  private fun normalizeFileName(raw: String): String {
+    var s = 0
+    var e = raw.length
+    while (s < e && raw[s].isWhitespace()) s++
+    while (e > s && raw[e - 1].isWhitespace()) e--
+    var lastSep = s - 1
+    for (i in s until e) {
+      if (raw[i] == '/' || raw[i] == '\\') lastSep = i
     }
+    return raw.substring(lastSep + 1, e).lowercase(Locale.ROOT)
+  }
+
+  private fun trimOuterSlashes(s: String): String {
+    var start = 0
+    var end = s.length
+    while (start < end && s[start] == '/') start++
+    while (end > start && s[end - 1] == '/') end--
+    return if (start == 0 && end == s.length) s else s.substring(start, end)
+  }
+
+  private fun endsWithSlashSegment(haystack: String, segment: String): Boolean {
+    val diff = haystack.length - segment.length
+    return diff > 0 && haystack[diff - 1] == '/' && haystack.endsWith(segment)
+  }
+
+  private fun endsWithColonSegment(haystack: String, segment: String): Boolean {
+    val diff = haystack.length - segment.length
+    return diff > 0 && haystack[diff - 1] == ':' && haystack.endsWith(segment)
+  }
+
+  private fun startsWithSegmentSlash(haystack: String, prefix: String): Boolean =
+    haystack.length > prefix.length && haystack[prefix.length] == '/' && haystack.startsWith(prefix)
+
+  private fun normalizeUriOrPath(
+    raw: String,
+    scratch: StringBuilder = StringBuilder(raw.length),
+  ): String {
+    var s = 0
+    var e = raw.length
+    while (s < e && raw[s].isWhitespace()) s++
+    while (e > s && raw[e - 1].isWhitespace()) e--
+    if (s >= e) return ""
+
+    val schemeEnd = findSchemePrefixEnd(raw, s, e)
+    scratch.setLength(0)
+    var i = s
+    if (schemeEnd > 0) {
+      while (i < schemeEnd) {
+        val ch = raw[i]
+        scratch.append(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch)
+        i++
+      }
+    }
+    var prevSlash = false
+    while (i < e) {
+      val ch = raw[i]
+      if (ch == '/' || ch == '\\') {
+        if (!prevSlash) {
+          scratch.append('/')
+          prevSlash = true
+        }
+      } else {
+        prevSlash = false
+        when {
+          ch in 'A'..'Z' -> scratch.append((ch.code + 32).toChar())
+          ch.code < 128 -> scratch.append(ch)
+          else -> scratch.append(ch.lowercaseChar())
+        }
+      }
+      i++
+    }
+    return scratch.toString()
+  }
+
+  private fun findSchemePrefixEnd(
+    raw: String,
+    start: Int,
+    end: Int,
+  ): Int {
+    val sep = raw.indexOf("://", startIndex = start)
+    if (sep < 0 || sep + 3 > end) return -1
+    val schemeLen = sep - start
+    if (schemeLen < 2) return -1
+    val c0 = raw[start]
+    if (c0 !in 'a'..'z' && c0 !in 'A'..'Z') return -1
+    for (i in start + 1 until sep) {
+      val c = raw[i]
+      if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' && c != '+' && c != '.' && c != '-') {
+        return -1
+      }
+    }
+    return sep + 3
   }
 
   private fun percentDecode(raw: String): String {
@@ -181,29 +277,4 @@ class AutoEqMatcher : AutoEqPresetResolver {
       in 'A'..'F' -> ch - 'A' + 10
       else -> -1
     }
-
-  private data class NormalizedRule(
-    val rawNorm: String,
-    val trimmed: String,
-    val rawTitleKey: String,
-    val preset: EqPreset,
-  )
-
-  private data class PathMatchCandidate(
-    val patternLength: Int,
-    val ruleIndex: Int,
-    val preset: EqPreset,
-  )
-
-  private data class FolderMatchCandidate(
-    val rank: Int,
-    val patternLength: Int,
-    val ruleIndex: Int,
-    val preset: EqPreset,
-  )
-
-  private companion object {
-    val URI_SCHEME_PREFIX_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]{1,}://")
-    val MULTI_SLASH_REGEX = Regex("/+")
-  }
 }

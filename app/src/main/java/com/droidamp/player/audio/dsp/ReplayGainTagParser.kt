@@ -3,10 +3,12 @@ package com.droidamp.player.audio.dsp
 import androidx.annotation.OptIn
 import androidx.media3.common.Metadata
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.MdtaMetadataEntry
 import androidx.media3.extractor.metadata.id3.InternalFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import androidx.media3.extractor.mp3.Mp3InfoReplayGain
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 data class ReplayGainMetadata(
@@ -15,6 +17,16 @@ data class ReplayGainMetadata(
   val albumGainDb: Float? = null,
   val albumPeak: Float? = null,
 ) {
+  fun mergedWith(override: ReplayGainMetadata?): ReplayGainMetadata {
+    if (override == null || override == EMPTY) return this
+    return ReplayGainMetadata(
+      trackGainDb = override.trackGainDb ?: trackGainDb,
+      trackPeak = override.trackPeak ?: trackPeak,
+      albumGainDb = override.albumGainDb ?: albumGainDb,
+      albumPeak = override.albumPeak ?: albumPeak,
+    )
+  }
+
   companion object {
     val EMPTY = ReplayGainMetadata()
   }
@@ -89,6 +101,14 @@ object ReplayGainTagParser {
         is InternalFrame -> {
           if (entry.description.isNotBlank() && entry.text.isNotBlank()) {
             entries.add(entry.description to entry.text)
+          }
+        }
+        is MdtaMetadataEntry -> {
+          if (entry.typeIndicator == MdtaMetadataEntry.TYPE_INDICATOR_STRING && entry.key.isNotBlank()) {
+            val decoded = String(entry.value, StandardCharsets.UTF_8)
+            if (decoded.isNotBlank()) {
+              entries.add(entry.key to decoded)
+            }
           }
         }
         is Mp3InfoReplayGain -> {

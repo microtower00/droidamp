@@ -1028,6 +1028,8 @@ class Tier4WorkloadsAndDeviceTest {
         driver.cycleVisualizerMode()
         DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.OSCILLOSCOPE.name).assertIsDisplayed()
         driver.cycleVisualizerMode()
+        DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.VU_TRUE_PEAK.name).assertIsDisplayed()
+        driver.cycleVisualizerMode()
         DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.OFF.name).assertIsDisplayed()
         driver.cycleVisualizerMode()
         DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.SPECTRUM.name).assertIsDisplayed()

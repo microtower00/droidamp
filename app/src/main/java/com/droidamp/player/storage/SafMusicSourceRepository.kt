@@ -280,6 +280,7 @@ class SafMusicSourceRepository(
   @Suppress("unused") private val scope: CoroutineScope,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val maxTraversalDepth: Int = DEFAULT_MAX_TRAVERSAL_DEPTH,
+  private val decoderCapabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
 ) : MusicSourceRepository {
 
   private data class LinkedRootRecord(
@@ -466,7 +467,7 @@ class SafMusicSourceRepository(
     val children = gateway.listChildren(root.treeUriString, directoryDocUriString) ?: return
     val folderPath = pathSegments.joinToString("/")
     children
-      .filter { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType) }
+      .filter { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType, decoderCapabilityChecker) }
       .sortedBy { it.name.lowercase(Locale.ROOT) }
       .forEach { fileNode ->
         val cached = existingByUri[fileNode.uriString]
@@ -750,7 +751,7 @@ class SafMusicSourceRepository(
         )
         continue
       }
-      val audioCount = children.count { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType) }
+      val audioCount = children.count { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType, decoderCapabilityChecker) }
       val subdirCount = if (maxTraversalDepth <= 0) 0 else children.count { it.isDirectory }
 
       val entry =
@@ -810,7 +811,7 @@ class SafMusicSourceRepository(
             val grandChildren = gateway.listChildren(target.root.treeUriString, dirNode.uriString).orEmpty()
             val trackCount =
               grandChildren.count {
-                !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType)
+                !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType, decoderCapabilityChecker)
               }
             val subfolderCount =
               if (currentDepth + 1 >= maxTraversalDepth) {
@@ -831,7 +832,7 @@ class SafMusicSourceRepository(
     val folderPath = target.pathSegments.joinToString("/")
     val tracks =
       children
-        .filter { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType) }
+        .filter { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType, decoderCapabilityChecker) }
         .sortedBy { it.name.lowercase(Locale.ROOT) }
         .map { fileNode ->
           extractTrack(fileNode, folderPath)
@@ -937,7 +938,7 @@ class SafMusicSourceRepository(
 
     val fileNodes =
       children
-        .filter { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType) }
+        .filter { !it.isDirectory && StorageSupportedFormats.isAudioFile(it.name, it.mimeType, decoderCapabilityChecker) }
         .sortedBy { it.name.lowercase(Locale.ROOT) }
     for (fileNode in fileNodes) {
       out.add(extractTrack(fileNode, folderPath))
@@ -1007,7 +1008,7 @@ class SafMusicSourceRepository(
             parentDirSegmentsFromRoot = relativeSegmentsFromRoot,
           ),
         )
-      } else if (StorageSupportedFormats.isAudioFile(fileNode.name, fileNode.mimeType)) {
+      } else if (StorageSupportedFormats.isAudioFile(fileNode.name, fileNode.mimeType, decoderCapabilityChecker)) {
         val audioTrack = extractTrack(fileNode, folderPath)
         tracksOut.add(
           IndexedTrackRecord(

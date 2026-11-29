@@ -95,11 +95,14 @@ sealed interface SkinRecoveryNotice {
   ) : SkinRecoveryNotice
 }
 
+private val AlwaysHydratedFlow: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+
 interface SkinRepository {
   val availableSkins: StateFlow<List<SkinEntry>>
   val activeSkin: StateFlow<DroidAmpSkin>
   val skinSettings: StateFlow<SkinSettingsState>
   val recoveryNotice: StateFlow<SkinRecoveryNotice?>
+  val isInitialSkinHydrated: StateFlow<Boolean> get() = AlwaysHydratedFlow
 
   fun refreshSkins(linkedRootUris: List<String> = emptyList())
   fun selectSkin(skinId: String)

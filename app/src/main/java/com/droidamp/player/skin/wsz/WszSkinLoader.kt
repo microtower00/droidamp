@@ -62,6 +62,11 @@ class AndroidSkinBitmapDecoder : SkinBitmapDecoder {
     override val width: Int get() = bitmap.width
     override val height: Int get() = bitmap.height
     override fun pixelArgb(x: Int, y: Int): Int = bitmap.getPixel(x, y)
+    override fun recycle() {
+      if (!bitmap.isRecycled) {
+        bitmap.recycle()
+      }
+    }
   }
 
   override fun decode(bytes: ByteArray): DecodedSkinBitmap? =
@@ -88,7 +93,14 @@ class AndroidSkinBitmapDecoder : SkinBitmapDecoder {
     val androidBmp = (bitmap as? AndroidDecodedBitmap)?.bitmap ?: return null
     if (!rect.fitsIn(androidBmp.width, androidBmp.height)) return null
     return runCatching {
-      Bitmap.createBitmap(androidBmp, rect.x, rect.y, rect.width, rect.height).asImageBitmap()
+      val cropped = Bitmap.createBitmap(androidBmp, rect.x, rect.y, rect.width, rect.height)
+      val isolated =
+        if (cropped === androidBmp) {
+          cropped.copy(androidBmp.config ?: Bitmap.Config.ARGB_8888, false)
+        } else {
+          cropped
+        }
+      isolated?.asImageBitmap()
     }.getOrNull()
   }
 
@@ -161,8 +173,16 @@ class WszSkinLoader(
       decodeArchiveBmp(archive, "nums_ex.bmp", issues)
         ?: decodeArchiveBmp(archive, "numbers.bmp", issues)
 
-    var chassis = WszPaletteExtractor.extractChassisPalette(mainBmp, titleBarBmp, basePl)
-    var vfd = WszPaletteExtractor.extractVfdPalette(baseVis, basePl, numsBmp)
+    var chassis: ChassisPalette
+    var vfd: VfdPalette
+    try {
+      chassis = WszPaletteExtractor.extractChassisPalette(mainBmp, titleBarBmp, basePl)
+      vfd = WszPaletteExtractor.extractVfdPalette(baseVis, basePl, numsBmp)
+    } finally {
+      mainBmp?.recycle()
+      titleBarBmp?.recycle()
+      numsBmp?.recycle()
+    }
     val manifestJson = archive.manifestJson()
     if (manifestJson != null) {
       val manifest = DroidAmpSkinManifestParser.parse(manifestJson)
@@ -211,71 +231,116 @@ class WszSkinLoader(
       decodeArchiveBmp(archive, "nums_ex.bmp", diagnosticIssues)
         ?: decodeArchiveBmp(archive, "numbers.bmp", diagnosticIssues)
 
-    val extractedChassis = WszPaletteExtractor.extractChassisPalette(mainBmp, titleBarBmp, basePlaylist)
-    val extractedBevel = WszPaletteExtractor.extractBevelPalette(extractedChassis, basePlaylist, cbuttonsBmp)
-    val extractedVfd = WszPaletteExtractor.extractVfdPalette(baseVisualizer, basePlaylist, numsBmp)
+    try {
+      val extractedChassis = WszPaletteExtractor.extractChassisPalette(mainBmp, titleBarBmp, basePlaylist)
+      val extractedBevel = WszPaletteExtractor.extractBevelPalette(extractedChassis, basePlaylist, cbuttonsBmp)
+      val extractedVfd = WszPaletteExtractor.extractVfdPalette(baseVisualizer, basePlaylist, numsBmp)
 
-    val manifestJson = archive.manifestJson()
-    if (manifestJson != null) {
-      val manifest = DroidAmpSkinManifestParser.parse(manifestJson)
-      diagnosticIssues.addAll(manifest.manifestWarnings)
+      val manifestJson = archive.manifestJson()
+      if (manifestJson != null) {
+        val manifest = DroidAmpSkinManifestParser.parse(manifestJson)
+        diagnosticIssues.addAll(manifest.manifestWarnings)
 
-      val rawVisualizer = manifest.applyVisualizer(baseVisualizer)
-      val rawPlaylist = manifest.applyPlaylist(basePlaylist)
-      val rawChassis = manifest.applyChassis(extractedChassis)
-      val rawBevel = manifest.applyBevel(extractedBevel)
-      val rawVfd = manifest.applyVfd(extractedVfd)
+        val rawVisualizer = manifest.applyVisualizer(baseVisualizer)
+        val rawPlaylist = manifest.applyPlaylist(basePlaylist)
+        val rawChassis = manifest.applyChassis(extractedChassis)
+        val rawBevel = manifest.applyBevel(extractedBevel)
+        val rawVfd = manifest.applyVfd(extractedVfd)
 
-      val baseSprites =
-        if (manifest.inheritLegacyBmpSprites) {
-          sliceLegacyBmpSprites(
+        val baseSprites =
+          if (manifest.inheritLegacyBmpSprites) {
+            sliceLegacyBmpSprites(
+              archive = archive,
+              mainTitleBarBmp = titleBarBmp,
+              cbuttonsBmp = cbuttonsBmp,
+              numsBmp = numsBmp,
+              diagnosticIssues = diagnosticIssues,
+              requireDrawerHeaders = false,
+            )
+          } else {
+            SkinSprites()
+          }
+
+        val mergedSprites =
+          overlayManifestPngSprites(
             archive = archive,
-            mainTitleBarBmp = titleBarBmp,
-            cbuttonsBmp = cbuttonsBmp,
-            numsBmp = numsBmp,
+            manifest = manifest,
+            base = baseSprites,
             diagnosticIssues = diagnosticIssues,
-            requireDrawerHeaders = false,
           )
-        } else {
-          SkinSprites()
-        }
 
-      val mergedSprites =
-        overlayManifestPngSprites(
-          archive = archive,
-          manifest = manifest,
-          base = baseSprites,
-          diagnosticIssues = diagnosticIssues,
+        val contrastResult =
+          WszContrastGuard.apply(
+            chassis = rawChassis,
+            bevel = rawBevel,
+            vfd = rawVfd,
+            playlist = rawPlaylist,
+            enabled = contrastGuardEnabled,
+          )
+
+        val shapeStyle = manifest.shapeStyle
+        val metrics = ClassicDroidAmpSkin.metrics.copy(bevelThickness = shapeStyle.bevelThickness)
+        val resolvedId = if (preserveCallerId) id else (manifest.id ?: id)
+        val resolvedName = manifest.name ?: displayName
+        val resolvedAuthor = manifest.author ?: "DroidAmp"
+
+        return WszDroidAmpSkin(
+          id = resolvedId,
+          displayName = resolvedName,
+          author = resolvedAuthor,
+          origin = SkinOrigin.AUGMENTED_WSZ,
+          chassis = contrastResult.chassis,
+          bevel = contrastResult.bevel,
+          vfd = contrastResult.vfd,
+          visualizer = rawVisualizer,
+          playlist = contrastResult.playlist,
+          sprites = mergedSprites,
+          metrics = metrics,
+          shapeStyle = shapeStyle,
+          diagnostic =
+            SkinLoadDiagnostic(
+              missingOrCorruptAssets = diagnosticIssues,
+              contrastAdjustedTokens = contrastResult.adjustedTokens,
+              fallbackUsed = diagnosticIssues.isNotEmpty(),
+            ),
         )
+      }
+
+      // Legacy 1999 `.wsz` path (no `droidamp.json`)
+      val sprites =
+        when (legacyRenderMode) {
+          SkinRenderMode.VECTOR_CHROME -> SkinSprites()
+          SkinRenderMode.CLASSIC_RAW_BMP ->
+            sliceLegacyBmpSprites(
+              archive = archive,
+              mainTitleBarBmp = titleBarBmp,
+              cbuttonsBmp = cbuttonsBmp,
+              numsBmp = numsBmp,
+              diagnosticIssues = diagnosticIssues,
+              requireDrawerHeaders = true,
+            )
+        }
 
       val contrastResult =
         WszContrastGuard.apply(
-          chassis = rawChassis,
-          bevel = rawBevel,
-          vfd = rawVfd,
-          playlist = rawPlaylist,
+          chassis = extractedChassis,
+          bevel = extractedBevel,
+          vfd = extractedVfd,
+          playlist = basePlaylist,
           enabled = contrastGuardEnabled,
         )
 
-      val shapeStyle = manifest.shapeStyle
-      val metrics = ClassicDroidAmpSkin.metrics.copy(bevelThickness = shapeStyle.bevelThickness)
-      val resolvedId = if (preserveCallerId) id else (manifest.id ?: id)
-      val resolvedName = manifest.name ?: displayName
-      val resolvedAuthor = manifest.author ?: "DroidAmp"
-
       return WszDroidAmpSkin(
-        id = resolvedId,
-        displayName = resolvedName,
-        author = resolvedAuthor,
-        origin = SkinOrigin.AUGMENTED_WSZ,
+        id = id,
+        displayName = displayName,
+        author = "DroidAmp",
+        origin = SkinOrigin.LEGACY_WSZ,
         chassis = contrastResult.chassis,
         bevel = contrastResult.bevel,
         vfd = contrastResult.vfd,
-        visualizer = rawVisualizer,
+        visualizer = baseVisualizer,
         playlist = contrastResult.playlist,
-        sprites = mergedSprites,
-        metrics = metrics,
-        shapeStyle = shapeStyle,
+        sprites = sprites,
         diagnostic =
           SkinLoadDiagnostic(
             missingOrCorruptAssets = diagnosticIssues,
@@ -283,50 +348,12 @@ class WszSkinLoader(
             fallbackUsed = diagnosticIssues.isNotEmpty(),
           ),
       )
+    } finally {
+      mainBmp?.recycle()
+      titleBarBmp?.recycle()
+      cbuttonsBmp?.recycle()
+      numsBmp?.recycle()
     }
-
-    // Legacy 1999 `.wsz` path (no `droidamp.json`)
-    val sprites =
-      when (legacyRenderMode) {
-        SkinRenderMode.VECTOR_CHROME -> SkinSprites()
-        SkinRenderMode.CLASSIC_RAW_BMP ->
-          sliceLegacyBmpSprites(
-            archive = archive,
-            mainTitleBarBmp = titleBarBmp,
-            cbuttonsBmp = cbuttonsBmp,
-            numsBmp = numsBmp,
-            diagnosticIssues = diagnosticIssues,
-            requireDrawerHeaders = true,
-          )
-      }
-
-    val contrastResult =
-      WszContrastGuard.apply(
-        chassis = extractedChassis,
-        bevel = extractedBevel,
-        vfd = extractedVfd,
-        playlist = basePlaylist,
-        enabled = contrastGuardEnabled,
-      )
-
-    return WszDroidAmpSkin(
-      id = id,
-      displayName = displayName,
-      author = "DroidAmp",
-      origin = SkinOrigin.LEGACY_WSZ,
-      chassis = contrastResult.chassis,
-      bevel = contrastResult.bevel,
-      vfd = contrastResult.vfd,
-      visualizer = baseVisualizer,
-      playlist = contrastResult.playlist,
-      sprites = sprites,
-      diagnostic =
-        SkinLoadDiagnostic(
-          missingOrCorruptAssets = diagnosticIssues,
-          contrastAdjustedTokens = contrastResult.adjustedTokens,
-          fallbackUsed = diagnosticIssues.isNotEmpty(),
-        ),
-    )
   }
 
   private fun decodeArchiveBmp(
@@ -354,147 +381,159 @@ class WszSkinLoader(
     val shufrepBmp = decodeArchiveBmp(archive, "shufrep.bmp", diagnosticIssues)
     val monosterBmp = decodeArchiveBmp(archive, "monoster.bmp", diagnosticIssues)
     val volumeBmp = decodeArchiveBmp(archive, "volume.bmp", diagnosticIssues)
-    val balanceBmp = decodeArchiveBmp(archive, "balance.bmp", diagnosticIssues) ?: volumeBmp
+    val balanceBmpRaw = decodeArchiveBmp(archive, "balance.bmp", diagnosticIssues)
+    val balanceBmp = balanceBmpRaw ?: volumeBmp
     val posbarBmp = decodeArchiveBmp(archive, "posbar.bmp", diagnosticIssues)
     val eqmainBmp = decodeArchiveBmp(archive, "eqmain.bmp", diagnosticIssues)
     val pleditBmp = decodeArchiveBmp(archive, "pledit.bmp", diagnosticIssues)
 
-    val transportNormal = LinkedHashMap<TransportIconType, ImageBitmap>()
-    val transportPressed = LinkedHashMap<TransportIconType, ImageBitmap>()
-    if (cbuttonsBmp != null) {
-      WszSpriteCoordinates.CBUTTONS_NORMAL.forEach { (type, rect) ->
-        safeCrop(cbuttonsBmp, rect)?.let { transportNormal[type] = it }
-      }
-      WszSpriteCoordinates.CBUTTONS_PRESSED.forEach { (type, rect) ->
-        safeCrop(cbuttonsBmp, rect)?.let { transportPressed[type] = it }
-      }
-    }
-
-    val vfdPlay = playpausBmp?.let { safeCrop(it, WszSpriteCoordinates.PLAYPAUS_PLAY) }
-    val vfdPause = playpausBmp?.let { safeCrop(it, WszSpriteCoordinates.PLAYPAUS_PAUSE) }
-    val vfdStop = playpausBmp?.let { safeCrop(it, WszSpriteCoordinates.PLAYPAUS_STOP) }
-
-    val clockDigits =
-      if (numsBmp != null) {
-        WszSpriteCoordinates.clockDigitRects(numsBmp.width, numsBmp.height)
-          .mapNotNull { rect -> safeCrop(numsBmp, rect) }
-      } else {
-        emptyList()
-      }
-
-    val volumeFrames =
-      if (volumeBmp != null) {
-        WszSpriteCoordinates.volumeOrBalanceFrameRects(volumeBmp.width, volumeBmp.height)
-          .mapNotNull { rect -> safeCrop(volumeBmp, rect) }
-      } else {
-        emptyList()
-      }
-    val volumeThumb = volumeBmp?.let { safeCrop(it, WszSpriteCoordinates.VOLUME_THUMB) }
-
-    val balanceFrames =
-      if (balanceBmp != null) {
-        WszSpriteCoordinates.volumeOrBalanceFrameRects(
-          bmpWidth = balanceBmp.width,
-          bmpHeight = balanceBmp.height,
-          isBalance = true,
-        ).mapNotNull { rect -> safeCrop(balanceBmp, rect) }
-      } else {
-        emptyList()
-      }
-    val balanceThumb = balanceBmp?.let { safeCrop(it, WszSpriteCoordinates.BALANCE_THUMB) }
-
-    val seekbarTrack = posbarBmp?.let { safeCrop(it, WszSpriteCoordinates.POSBAR_TRACK) }
-    val seekbarThumb = posbarBmp?.let { safeCrop(it, WszSpriteCoordinates.POSBAR_THUMB) }
-
-    val eqFrames =
-      if (eqmainBmp != null) {
-        WszSpriteCoordinates.eqSliderFrameRects(eqmainBmp.width, eqmainBmp.height)
-          .mapNotNull { rect -> safeCrop(eqmainBmp, rect) }
-      } else {
-        emptyList()
-      }
-    val eqThumb = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_THUMB) }
-
-    val titleBarActive = mainTitleBarBmp?.let { safeCrop(it, WszSpriteCoordinates.TITLEBAR_ACTIVE) }
-    val eqTitleBarActive = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_TITLEBAR_ACTIVE) }
-
-    val collapsedFromPledit =
-      pleditBmp?.let { bmp ->
-        WszSpriteCoordinates.pleditCollapsedHeaderRect(bmp.width, bmp.height)
-          ?.let { rect -> safeCrop(bmp, rect) }
-      }
-    val expandedFromPledit =
-      pleditBmp?.let { bmp ->
-        val parts = WszSpriteCoordinates.pleditExpandedHeaderStripRects(bmp.width, bmp.height)
-        if (parts.isNotEmpty()) {
-          runCatching { decoder.assembleHorizontalStrip(bmp, parts) }.getOrNull()
-        } else {
-          null
+    try {
+      val transportNormal = LinkedHashMap<TransportIconType, ImageBitmap>()
+      val transportPressed = LinkedHashMap<TransportIconType, ImageBitmap>()
+      if (cbuttonsBmp != null) {
+        WszSpriteCoordinates.CBUTTONS_NORMAL.forEach { (type, rect) ->
+          safeCrop(cbuttonsBmp, rect)?.let { transportNormal[type] = it }
+        }
+        WszSpriteCoordinates.CBUTTONS_PRESSED.forEach { (type, rect) ->
+          safeCrop(cbuttonsBmp, rect)?.let { transportPressed[type] = it }
         }
       }
 
-    val drawerCollapsed: ImageBitmap?
-    val drawerExpanded: ImageBitmap?
-    if (requireDrawerHeaders) {
-      if (titleBarActive == null) {
-        diagnosticIssues.add("Missing or undersized titlebar.bmp for raw BMP header")
-      }
-      if (eqTitleBarActive == null) {
-        diagnosticIssues.add("Missing or undersized eqmain.bmp for raw BMP header")
-      }
-      if (collapsedFromPledit == null) {
-        diagnosticIssues.add("Missing or undersized pledit.bmp collapsed header; falling back")
-      }
-      if (expandedFromPledit == null) {
-        diagnosticIssues.add("Missing or undersized pledit.bmp expanded header; falling back")
-      }
-      drawerCollapsed = collapsedFromPledit ?: titleBarActive
-      drawerExpanded = expandedFromPledit ?: titleBarActive
-    } else {
-      drawerCollapsed = collapsedFromPledit
-      drawerExpanded = expandedFromPledit
-    }
+      val vfdPlay = playpausBmp?.let { safeCrop(it, WszSpriteCoordinates.PLAYPAUS_PLAY) }
+      val vfdPause = playpausBmp?.let { safeCrop(it, WszSpriteCoordinates.PLAYPAUS_PAUSE) }
+      val vfdStop = playpausBmp?.let { safeCrop(it, WszSpriteCoordinates.PLAYPAUS_STOP) }
 
-    return SkinSprites(
-      transportNormal = transportNormal,
-      transportPressed = transportPressed,
-      vfdPlayIcon = vfdPlay,
-      vfdPauseIcon = vfdPause,
-      vfdStopIcon = vfdStop,
-      clockDigits = clockDigits,
-      volumeTrackFrames = volumeFrames,
-      volumeThumb = volumeThumb,
-      balanceTrackFrames = balanceFrames,
-      balanceThumb = balanceThumb,
-      seekbarTrack = seekbarTrack,
-      seekbarThumb = seekbarThumb,
-      eqSliderFrames = eqFrames,
-      eqThumb = eqThumb,
-      titleBarActive = titleBarActive,
-      eqTitleBarActive = eqTitleBarActive,
-      deckHeaderSprite = titleBarActive,
-      eqHeaderSprite = eqTitleBarActive,
-      drawerHeaderCollapsedSprite = drawerCollapsed,
-      drawerHeaderExpandedSprite = drawerExpanded,
-      shuffleOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.SHUFFLE_OFF) },
-      shuffleOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.SHUFFLE_ON) },
-      repeatOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.REPEAT_OFF) },
-      repeatOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.REPEAT_ON) },
-      eqButtonOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_BTN_OFF) },
-      eqButtonOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_BTN_ON) },
-      plButtonOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.PL_BTN_OFF) },
-      plButtonOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.PL_BTN_ON) },
-      eqOnOff = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_ON_OFF) },
-      eqOnOn = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_ON_ON) },
-      eqAutoOff = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_AUTO_OFF) },
-      eqAutoOn = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_AUTO_ON) },
-      eqPresetsNormal = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_PRESETS_NORMAL) },
-      eqPresetsPressed = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_PRESETS_PRESSED) },
-      monoActive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.MONO_ACTIVE) },
-      monoInactive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.MONO_INACTIVE) },
-      stereoActive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.STEREO_ACTIVE) },
-      stereoInactive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.STEREO_INACTIVE) },
-    )
+      val clockDigits =
+        if (numsBmp != null) {
+          WszSpriteCoordinates.clockDigitRects(numsBmp.width, numsBmp.height)
+            .mapNotNull { rect -> safeCrop(numsBmp, rect) }
+        } else {
+          emptyList()
+        }
+
+      val volumeFrames =
+        if (volumeBmp != null) {
+          WszSpriteCoordinates.volumeOrBalanceFrameRects(volumeBmp.width, volumeBmp.height)
+            .mapNotNull { rect -> safeCrop(volumeBmp, rect) }
+        } else {
+          emptyList()
+        }
+      val volumeThumb = volumeBmp?.let { safeCrop(it, WszSpriteCoordinates.VOLUME_THUMB) }
+
+      val balanceFrames =
+        if (balanceBmp != null) {
+          WszSpriteCoordinates.volumeOrBalanceFrameRects(
+            bmpWidth = balanceBmp.width,
+            bmpHeight = balanceBmp.height,
+            isBalance = true,
+          ).mapNotNull { rect -> safeCrop(balanceBmp, rect) }
+        } else {
+          emptyList()
+        }
+      val balanceThumb = balanceBmp?.let { safeCrop(it, WszSpriteCoordinates.BALANCE_THUMB) }
+
+      val seekbarTrack = posbarBmp?.let { safeCrop(it, WszSpriteCoordinates.POSBAR_TRACK) }
+      val seekbarThumb = posbarBmp?.let { safeCrop(it, WszSpriteCoordinates.POSBAR_THUMB) }
+
+      val eqFrames =
+        if (eqmainBmp != null) {
+          WszSpriteCoordinates.eqSliderFrameRects(eqmainBmp.width, eqmainBmp.height)
+            .mapNotNull { rect -> safeCrop(eqmainBmp, rect) }
+        } else {
+          emptyList()
+        }
+      val eqThumb = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_THUMB) }
+
+      val titleBarActive = mainTitleBarBmp?.let { safeCrop(it, WszSpriteCoordinates.TITLEBAR_ACTIVE) }
+      val eqTitleBarActive = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_TITLEBAR_ACTIVE) }
+
+      val collapsedFromPledit =
+        pleditBmp?.let { bmp ->
+          WszSpriteCoordinates.pleditCollapsedHeaderRect(bmp.width, bmp.height)
+            ?.let { rect -> safeCrop(bmp, rect) }
+        }
+      val expandedFromPledit =
+        pleditBmp?.let { bmp ->
+          val parts = WszSpriteCoordinates.pleditExpandedHeaderStripRects(bmp.width, bmp.height)
+          if (parts.isNotEmpty()) {
+            runCatching { decoder.assembleHorizontalStrip(bmp, parts) }.getOrNull()
+          } else {
+            null
+          }
+        }
+
+      val drawerCollapsed: ImageBitmap?
+      val drawerExpanded: ImageBitmap?
+      if (requireDrawerHeaders) {
+        if (titleBarActive == null) {
+          diagnosticIssues.add("Missing or undersized titlebar.bmp for raw BMP header")
+        }
+        if (eqTitleBarActive == null) {
+          diagnosticIssues.add("Missing or undersized eqmain.bmp for raw BMP header")
+        }
+        if (collapsedFromPledit == null) {
+          diagnosticIssues.add("Missing or undersized pledit.bmp collapsed header; falling back")
+        }
+        if (expandedFromPledit == null) {
+          diagnosticIssues.add("Missing or undersized pledit.bmp expanded header; falling back")
+        }
+        drawerCollapsed = collapsedFromPledit ?: titleBarActive
+        drawerExpanded = expandedFromPledit ?: titleBarActive
+      } else {
+        drawerCollapsed = collapsedFromPledit
+        drawerExpanded = expandedFromPledit
+      }
+
+      return SkinSprites(
+        transportNormal = transportNormal,
+        transportPressed = transportPressed,
+        vfdPlayIcon = vfdPlay,
+        vfdPauseIcon = vfdPause,
+        vfdStopIcon = vfdStop,
+        clockDigits = clockDigits,
+        volumeTrackFrames = volumeFrames,
+        volumeThumb = volumeThumb,
+        balanceTrackFrames = balanceFrames,
+        balanceThumb = balanceThumb,
+        seekbarTrack = seekbarTrack,
+        seekbarThumb = seekbarThumb,
+        eqSliderFrames = eqFrames,
+        eqThumb = eqThumb,
+        titleBarActive = titleBarActive,
+        eqTitleBarActive = eqTitleBarActive,
+        deckHeaderSprite = titleBarActive,
+        eqHeaderSprite = eqTitleBarActive,
+        drawerHeaderCollapsedSprite = drawerCollapsed,
+        drawerHeaderExpandedSprite = drawerExpanded,
+        shuffleOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.SHUFFLE_OFF) },
+        shuffleOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.SHUFFLE_ON) },
+        repeatOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.REPEAT_OFF) },
+        repeatOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.REPEAT_ON) },
+        eqButtonOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_BTN_OFF) },
+        eqButtonOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_BTN_ON) },
+        plButtonOff = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.PL_BTN_OFF) },
+        plButtonOn = shufrepBmp?.let { safeCrop(it, WszSpriteCoordinates.PL_BTN_ON) },
+        eqOnOff = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_ON_OFF) },
+        eqOnOn = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_ON_ON) },
+        eqAutoOff = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_AUTO_OFF) },
+        eqAutoOn = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_AUTO_ON) },
+        eqPresetsNormal = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_PRESETS_NORMAL) },
+        eqPresetsPressed = eqmainBmp?.let { safeCrop(it, WszSpriteCoordinates.EQ_PRESETS_PRESSED) },
+        monoActive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.MONO_ACTIVE) },
+        monoInactive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.MONO_INACTIVE) },
+        stereoActive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.STEREO_ACTIVE) },
+        stereoInactive = monosterBmp?.let { safeCrop(it, WszSpriteCoordinates.STEREO_INACTIVE) },
+      )
+    } finally {
+      playpausBmp?.recycle()
+      shufrepBmp?.recycle()
+      monosterBmp?.recycle()
+      volumeBmp?.recycle()
+      balanceBmpRaw?.recycle()
+      posbarBmp?.recycle()
+      eqmainBmp?.recycle()
+      pleditBmp?.recycle()
+    }
   }
 
   private fun overlayManifestPngSprites(

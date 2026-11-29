@@ -1066,6 +1066,10 @@ class Tier1DspAudioTest {
       assertEquals(VisualizerMode.OSCILLOSCOPE, driver.engine.playbackState.value.visualizerMode)
 
       driver.cycleVisualizerMode()
+      DroidAmpSelectors.visualizerWithMode(composeRule, "VU_TRUE_PEAK").assertIsDisplayed()
+      assertEquals(VisualizerMode.VU_TRUE_PEAK, driver.engine.playbackState.value.visualizerMode)
+
+      driver.cycleVisualizerMode()
       DroidAmpSelectors.visualizerWithMode(composeRule, "OFF").assertIsDisplayed()
       assertEquals(VisualizerMode.OFF, driver.engine.playbackState.value.visualizerMode)
 

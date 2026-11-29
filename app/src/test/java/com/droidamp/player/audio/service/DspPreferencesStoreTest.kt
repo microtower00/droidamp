@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.droidamp.player.domain.model.ClassicWinampPresets
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqualizerState
+import com.droidamp.player.domain.model.OutputDitherMode
 import com.droidamp.player.domain.model.PlaybackState
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.ReplayGainMode
@@ -78,6 +79,8 @@ class DspPreferencesStoreTest {
     assertEquals(0, snapshot.dspSettings.crossfadeSeconds)
     assertEquals(ReplayGainMode.OFF, snapshot.dspSettings.replayGainMode)
     assertEquals(0f, snapshot.dspSettings.replayGainPreampDb, 0.001f)
+    assertFalse(snapshot.dspSettings.limiterEnabled)
+    assertEquals(OutputDitherMode.AUTO_TPDF, snapshot.dspSettings.outputDitherMode)
     assertEquals(PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME, snapshot.volume)
     assertEquals(0, snapshot.balance)
     assertFalse(snapshot.shuffle)
@@ -103,6 +106,8 @@ class DspPreferencesStoreTest {
             crossfadeSeconds = 7,
             replayGainMode = ReplayGainMode.ALBUM,
             replayGainPreampDb = -3.25f,
+            limiterEnabled = true,
+            outputDitherMode = OutputDitherMode.TPDF_NOISE_SHAPED,
           ),
         equalizer =
           EqualizerState(

@@ -68,6 +68,7 @@ data class AppPreferences(
   val keepScreenOnMode: KeepScreenOnMode = KeepScreenOnMode.OFF,
   val queueTapAction: QueueTapAction = QueueTapAction.DOUBLE_TAP,
   val hapticFeedbackEnabled: Boolean = true,
+  val deckGesturesEnabled: Boolean = true,
   val trackTransitionMode: TrackTransitionMode = TrackTransitionMode.GAPLESS,
   val crossfadeDurationSec: Int = DEFAULT_CROSSFADE_DURATION_SEC,
   val startupVolumeMode: StartupVolumeMode = StartupVolumeMode.REMEMBER_LAST,
@@ -167,6 +168,7 @@ class AppPreferencesStore(
       prefs[KEY_KEEP_SCREEN_ON_MODE] = safe.keepScreenOnMode.name
       prefs[KEY_QUEUE_TAP_ACTION] = safe.queueTapAction.name
       prefs[KEY_HAPTIC_FEEDBACK_ENABLED] = safe.hapticFeedbackEnabled
+      prefs[KEY_DECK_GESTURES_ENABLED] = safe.deckGesturesEnabled
       prefs[KEY_TRACK_TRANSITION_MODE] = safe.trackTransitionMode.name
       prefs[KEY_CROSSFADE_DURATION_SEC] = safe.crossfadeDurationSec
       prefs[KEY_STARTUP_VOLUME_MODE] = safe.startupVolumeMode.name
@@ -198,6 +200,8 @@ class AppPreferencesStore(
       queueTapAction = parseEnumOrDefault(prefs[KEY_QUEUE_TAP_ACTION], defaultPrefs.queueTapAction),
       hapticFeedbackEnabled =
         prefs[KEY_HAPTIC_FEEDBACK_ENABLED] ?: defaultPrefs.hapticFeedbackEnabled,
+      deckGesturesEnabled =
+        prefs[KEY_DECK_GESTURES_ENABLED] ?: defaultPrefs.deckGesturesEnabled,
       trackTransitionMode =
         parseEnumOrDefault(prefs[KEY_TRACK_TRANSITION_MODE], defaultPrefs.trackTransitionMode),
       crossfadeDurationSec =
@@ -230,6 +234,7 @@ class AppPreferencesStore(
     private val KEY_KEEP_SCREEN_ON_MODE = stringPreferencesKey("app_keep_screen_on_mode")
     private val KEY_QUEUE_TAP_ACTION = stringPreferencesKey("app_queue_tap_action")
     private val KEY_HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("app_haptic_feedback_enabled")
+    private val KEY_DECK_GESTURES_ENABLED = booleanPreferencesKey("app_deck_gestures_enabled")
     private val KEY_TRACK_TRANSITION_MODE = stringPreferencesKey("app_track_transition_mode")
     private val KEY_CROSSFADE_DURATION_SEC = intPreferencesKey("app_crossfade_duration_sec")
     private val KEY_STARTUP_VOLUME_MODE = stringPreferencesKey("app_startup_volume_mode")

@@ -91,6 +91,10 @@ class DroidAmpFileSnifferTest {
       "[playlist]\r\nFile1=C:\\Music\\Track1.mp3\r\nTitle1=Track 1\r\nNumberOfEntries=1\r\nVersion=2\r\n"
         .toByteArray(Charsets.UTF_8)
     assertEquals(DetectedWinampFormat.PlaylistPls, DroidAmpFileSniffer.sniff(plsBytes, "station.pls"))
+
+    val autoEqBytes =
+      "Preamp: -6.2 dB\nFilter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.71\n".toByteArray(Charsets.UTF_8)
+    assertEquals(DetectedWinampFormat.AutoEqTxt, DroidAmpFileSniffer.sniff(autoEqBytes, "HD650.txt"))
   }
 
   @Test

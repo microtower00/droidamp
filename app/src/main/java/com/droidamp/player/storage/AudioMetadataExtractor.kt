@@ -22,6 +22,8 @@ data class ProbedAudioMetadata(
   val bitrateKbps: Int = 0,
   val sampleRateHz: Int = 0,
   val channelMode: ChannelMode? = null,
+  val bitDepth: Int = 0,
+  val codecLabel: String = "",
 )
 
 interface AudioMetadataProbe {
@@ -48,6 +50,8 @@ class AndroidAudioMetadataProbe(
     var bitrateKbps = 0
     var sampleRateHz = 0
     var channelMode: ChannelMode? = null
+    var bitDepth = 0
+    var codecLabel = ""
     var anyMetadataRead = false
 
     val parsedUri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
@@ -108,6 +112,25 @@ class AndroidAudioMetadataProbe(
         val mime = format.getString(MediaFormat.KEY_MIME)?.lowercase(Locale.ROOT).orEmpty()
         if (!mime.startsWith("audio/")) continue
         anyMetadataRead = true
+        if (codecLabel.isEmpty()) {
+          codecLabel = AudioMetadataExtractor.normalizeCodecLabel(mime)
+        }
+        if (bitDepth <= 0 && format.containsKey("bits-per-sample")) {
+          bitDepth = format.getInteger("bits-per-sample").coerceAtLeast(0)
+        }
+        if (bitDepth <= 0 &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+          format.containsKey(MediaFormat.KEY_PCM_ENCODING)
+        ) {
+          bitDepth =
+            when (format.getInteger(MediaFormat.KEY_PCM_ENCODING)) {
+              android.media.AudioFormat.ENCODING_PCM_8BIT -> 8
+              android.media.AudioFormat.ENCODING_PCM_16BIT -> 16
+              21 -> 24
+              22, android.media.AudioFormat.ENCODING_PCM_FLOAT -> 32
+              else -> 0
+            }
+        }
         if (sampleRateHz <= 0 && format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
           sampleRateHz = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(0)
         }
@@ -140,6 +163,8 @@ class AndroidAudioMetadataProbe(
       bitrateKbps = bitrateKbps,
       sampleRateHz = sampleRateHz,
       channelMode = channelMode,
+      bitDepth = bitDepth,
+      codecLabel = codecLabel,
     )
   }
 }
@@ -304,6 +329,11 @@ class AudioMetadataExtractor(
       val bitrateKbps = (probed?.bitrateKbps ?: 0).coerceAtLeast(0)
       val sampleRateHz = (probed?.sampleRateHz ?: 0).coerceAtLeast(0)
       val channelMode = probed?.channelMode ?: ChannelMode.STEREO
+      val bitDepth = (probed?.bitDepth ?: 0).coerceAtLeast(0)
+      val codecLabel =
+        sanitizeTag(probed?.codecLabel).ifEmpty {
+          normalizeCodecFromFilename(fileName)
+        }
 
       return AudioTrack(
         id = id,
@@ -317,7 +347,41 @@ class AudioMetadataExtractor(
         bitrateKbps = bitrateKbps,
         sampleRateHz = sampleRateHz,
         channelMode = channelMode,
+        bitDepth = bitDepth,
+        codecLabel = codecLabel,
       )
+    }
+
+    fun normalizeCodecLabel(mime: String?): String {
+      val clean = mime?.trim()?.lowercase(Locale.ROOT).orEmpty()
+      if (clean.isEmpty()) return ""
+      return when {
+        clean.contains("flac") -> "FLAC"
+        clean == "audio/mpeg" || clean == "audio/mp3" -> "MP3"
+        clean.contains("alac") -> "ALAC"
+        clean.contains("mp4a") || clean.contains("aac") -> "AAC"
+        clean.contains("opus") -> "OPUS"
+        clean.contains("vorbis") -> "OGG"
+        clean.contains("wav") -> "WAV"
+        clean.contains("aiff") -> "AIFF"
+        clean.contains("raw") -> "PCM"
+        clean.contains("wavpack") || clean.contains("wv") -> "WV"
+        clean.contains("ape") || clean.contains("monkeys") -> "APE"
+        clean.contains("dsd") || clean.contains("dsf") || clean.contains("dff") -> "DSD"
+        clean.startsWith("audio/") -> clean.removePrefix("audio/").removePrefix("x-").uppercase(Locale.ROOT).take(6)
+        else -> ""
+      }
+    }
+
+    fun normalizeCodecFromFilename(fileName: String): String {
+      val ext = fileName.substringAfterLast('.', "").trim().lowercase(Locale.ROOT)
+      return when (ext) {
+        "m4a" -> "AAC"
+        "oga", "ogg" -> "OGG"
+        "wv" -> "WV"
+        "" -> ""
+        else -> ext.uppercase(Locale.ROOT).take(6)
+      }
     }
   }
 }

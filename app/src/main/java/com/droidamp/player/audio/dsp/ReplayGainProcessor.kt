@@ -16,7 +16,14 @@ class ReplayGainProcessor : BaseAudioProcessor() {
   private val configLock = Any()
   private var mode: ReplayGainMode = ReplayGainMode.OFF
   private var preampDb: Float = 0f
+  private var untaggedPreampDb: Float = 0f
+  private var preventClipping: Boolean = true
+  private var abTrueBypass: Boolean = false
+  private var abBypassLoudnessMatched: Boolean = true
   private var metadata: ReplayGainMetadata = ReplayGainMetadata.EMPTY
+
+  @Volatile
+  var bitPerfectBypass: Boolean = false
 
   @Volatile
   private var effectiveGain: Float = 1.0f
@@ -24,6 +31,8 @@ class ReplayGainProcessor : BaseAudioProcessor() {
   fun setConfig(
     mode: ReplayGainMode,
     preampDb: Float,
+    untaggedPreampDb: Float = this.untaggedPreampDb,
+    preventClipping: Boolean = this.preventClipping,
   ) {
     synchronized(configLock) {
       this.mode = mode
@@ -36,6 +45,29 @@ class ReplayGainProcessor : BaseAudioProcessor() {
         } else {
           0f
         }
+      this.untaggedPreampDb =
+        if (untaggedPreampDb.isFinite()) {
+          untaggedPreampDb.coerceIn(
+            DspSettings.MIN_UNTAGGED_PREAMP_DB,
+            DspSettings.MAX_UNTAGGED_PREAMP_DB,
+          )
+        } else {
+          0f
+        }
+      this.preventClipping = preventClipping
+      recomputeEffectiveGainLocked()
+    }
+  }
+
+  fun setBypassState(
+    abTrueBypass: Boolean = this.abTrueBypass,
+    abBypassLoudnessMatched: Boolean = this.abBypassLoudnessMatched,
+    bitPerfectBypass: Boolean = this.bitPerfectBypass,
+  ) {
+    synchronized(configLock) {
+      this.abTrueBypass = abTrueBypass
+      this.abBypassLoudnessMatched = abBypassLoudnessMatched
+      this.bitPerfectBypass = bitPerfectBypass
       recomputeEffectiveGainLocked()
     }
   }
@@ -63,6 +95,9 @@ class ReplayGainProcessor : BaseAudioProcessor() {
           inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
     if (!valid) {
       throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+    }
+    if (bitPerfectBypass) {
+      return AudioProcessor.AudioFormat.NOT_SET
     }
     return inputAudioFormat
   }
@@ -105,8 +140,8 @@ class ReplayGainProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(sampleCount * 4)
         for (i in 0 until sampleCount) {
           val sample = inputBuffer.getFloat()
-          val scaled = (sample * gain).coerceIn(-1.0f, 1.0f)
-          out.putFloat(scaled)
+          // Preserve unclamped float headroom inside the DSP bus until final limiter/output stage.
+          out.putFloat(sample * gain)
         }
         out.flip()
       }
@@ -142,7 +177,7 @@ class ReplayGainProcessor : BaseAudioProcessor() {
   }
 
   private fun recomputeEffectiveGainLocked() {
-    if (mode == ReplayGainMode.OFF) {
+    if (bitPerfectBypass || (abTrueBypass && !abBypassLoudnessMatched) || mode == ReplayGainMode.OFF) {
       effectiveGain = 1.0f
       return
     }
@@ -172,13 +207,18 @@ class ReplayGainProcessor : BaseAudioProcessor() {
         ReplayGainMode.OFF -> null to null
       }
 
-    val totalDb = (selectedGainDb ?: 0f) + preampDb
+    val totalDb =
+      if (selectedGainDb != null) {
+        selectedGainDb + preampDb
+      } else {
+        untaggedPreampDb
+      }
     var gain = 10.0.pow(totalDb / 20.0).toFloat()
     if (!gain.isFinite() || gain < 0f) {
       gain = 1.0f
     }
 
-    if (selectedPeak != null && selectedPeak.isFinite() && selectedPeak > 0f) {
+    if (preventClipping && selectedPeak != null && selectedPeak.isFinite() && selectedPeak > 0f) {
       val maxSafeGain = 1.0f / selectedPeak
       if (gain > maxSafeGain) {
         gain = maxSafeGain

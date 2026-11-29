@@ -1,12 +1,15 @@
 package com.droidamp.player.ui.components
 
+import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.droidamp.player.skin.LocalDroidAmpSkin
 
 @Composable
@@ -34,14 +37,28 @@ fun ScrollingMarqueeText(
   text: String,
   modifier: Modifier = Modifier,
   color: Color? = null,
+  continuousScroll: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val reducedMotion = LocalMotionLab.current.reducedMotion
   Text(
     text = text.uppercase(),
     style = skin.typography.vfdInfo,
     color = color ?: skin.vfd.phosphorPrimary,
     maxLines = 1,
-    modifier = modifier.basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dpPerSecond()),
+    overflow = if (reducedMotion) TextOverflow.Ellipsis else TextOverflow.Clip,
+    modifier =
+      if (reducedMotion) {
+        modifier
+      } else {
+        modifier
+          .basicMarquee(
+            iterations = Int.MAX_VALUE,
+            velocity = 36.dpPerSecond(),
+            spacing = MarqueeSpacing(28.dp),
+          )
+          .then(if (continuousScroll) Modifier.widthIn(min = 340.dp) else Modifier)
+      },
   )
 }
 

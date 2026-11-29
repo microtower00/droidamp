@@ -2,6 +2,6 @@
 <resources>
 
     <style name="Theme.DroidAmp" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#12161E</item>
+        <item name="android:windowBackground">#FF050806</item>
     </style>
 </resources>

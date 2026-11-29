@@ -15,6 +15,10 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
   private val paramLock = Any()
   private var volume: Int = PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME
   private var balance: Int = 0
+  private var abCompensationDb: Float = 0f
+
+  @Volatile
+  var bitPerfectBypass: Boolean = false
 
   // Single 64-bit packed stereo gain: high 32 bits = leftGain, low 32 bits = rightGain.
   // Because max(leftBalanceScale, rightBalanceScale) == 1f, masterGain == maxOf(leftGain, rightGain).
@@ -39,6 +43,15 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
     }
   }
 
+  fun setAbCompensationDb(compensationDb: Float) {
+    synchronized(paramLock) {
+      val clean = if (compensationDb.isFinite()) compensationDb.coerceIn(-24f, 12f) else 0f
+      if (abCompensationDb == clean) return
+      abCompensationDb = clean
+      publishGainsLocked()
+    }
+  }
+
   override fun onConfigure(
     inputAudioFormat: AudioProcessor.AudioFormat,
   ): AudioProcessor.AudioFormat {
@@ -49,6 +62,9 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
           inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
     if (!valid) {
       throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+    }
+    if (bitPerfectBypass) {
+      return AudioProcessor.AudioFormat.NOT_SET
     }
     return inputAudioFormat
   }
@@ -186,7 +202,8 @@ class VolumeBalanceProcessor : BaseAudioProcessor() {
   }
 
   private fun publishGainsLocked() {
-    val masterGain = volumeToLinearGain(volume)
+    val compGain = if (abCompensationDb == 0f) 1.0f else 10.0.pow(abCompensationDb / 20.0).toFloat()
+    val masterGain = volumeToLinearGain(volume) * compGain
     val leftGain = masterGain * leftBalanceScale(balance)
     val rightGain = masterGain * rightBalanceScale(balance)
     packedStereoGains = packGains(leftGain, rightGain)
