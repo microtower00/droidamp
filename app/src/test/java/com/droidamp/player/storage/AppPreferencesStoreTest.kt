@@ -50,6 +50,7 @@ class AppPreferencesStoreTest {
     assertEquals(KeepScreenOnMode.OFF, initial.keepScreenOnMode)
     assertEquals(QueueTapAction.DOUBLE_TAP, initial.queueTapAction)
     assertTrue(initial.hapticFeedbackEnabled)
+    assertTrue(initial.deckGesturesEnabled)
     assertEquals(TrackTransitionMode.GAPLESS, initial.trackTransitionMode)
     assertEquals(4, initial.crossfadeDurationSec)
     assertEquals(StartupVolumeMode.REMEMBER_LAST, initial.startupVolumeMode)
@@ -64,6 +65,7 @@ class AppPreferencesStoreTest {
         keepScreenOnMode = KeepScreenOnMode.WHILE_PLAYING,
         queueTapAction = QueueTapAction.SINGLE_TAP,
         hapticFeedbackEnabled = false,
+        deckGesturesEnabled = false,
         trackTransitionMode = TrackTransitionMode.CROSSFADE,
         crossfadeDurationSec = 9,
         startupVolumeMode = StartupVolumeMode.CLASSIC_80_PERCENT,
@@ -84,6 +86,7 @@ class AppPreferencesStoreTest {
     assertEquals(KeepScreenOnMode.WHILE_PLAYING, restored.keepScreenOnMode)
     assertEquals(QueueTapAction.SINGLE_TAP, restored.queueTapAction)
     assertFalse(restored.hapticFeedbackEnabled)
+    assertFalse(restored.deckGesturesEnabled)
     assertEquals(TrackTransitionMode.GAPLESS, restored.trackTransitionMode)
     assertEquals(9, restored.crossfadeDurationSec)
     assertEquals(StartupVolumeMode.CLASSIC_80_PERCENT, restored.startupVolumeMode)
@@ -91,6 +94,7 @@ class AppPreferencesStoreTest {
 
     store2.resetToDefaults()
     assertEquals(AppPreferences(), store2.loadPreferences())
+    assertTrue(store2.loadPreferences().deckGesturesEnabled)
     scope2.coroutineContext.job.cancelAndJoin()
   }
 

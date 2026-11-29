@@ -14,8 +14,11 @@ interface LibraryCacheStorage {
 }
 
 class FileLibraryCacheStorage(
-  private val cacheDir: File,
+  cacheDirProvider: () -> File,
 ) : LibraryCacheStorage {
+  constructor(cacheDir: File) : this({ cacheDir })
+
+  private val cacheDir: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED, cacheDirProvider)
   override fun readText(key: String): String? {
     val file = File(cacheDir, key)
     if (!file.isFile) return null
@@ -73,65 +76,76 @@ class LibraryMetadataCache(
 ) {
   fun load(backend: StorageBackend): CachedLibrarySnapshot? {
     val raw = storage.readText(cacheKey(backend)) ?: return null
-    val lines = raw.lineSequence().iterator()
-    if (!lines.hasNext()) return null
-    val header = lines.next().trim()
-    if (header != CACHE_HEADER) return null
+    val len = raw.length
+    if (len == 0) return null
+
+    var pos = 0
+    var firstLineEnd = 0
+    while (firstLineEnd < len && raw[firstLineEnd] != '\n' && raw[firstLineEnd] != '\r') {
+      firstLineEnd++
+    }
+    if (!trimmedRangeEquals(raw, 0, firstLineEnd, CACHE_HEADER)) return null
+    pos = firstLineEnd
+    if (pos < len && raw[pos] == '\r') pos++
+    if (pos < len && raw[pos] == '\n') pos++
 
     var updatedAt = 0L
     val roots = ArrayList<FolderEntry>()
-    val tracks = ArrayList<AudioTrack>()
+    val tracks = ArrayList<AudioTrack>((len / 135).coerceAtLeast(16))
+    val colStarts = IntArray(16)
+    val colEnds = IntArray(16)
 
-    while (lines.hasNext()) {
-      val line = lines.next()
-      if (line.isBlank()) continue
-      val cols = line.split('\t')
-      when (cols.firstOrNull()) {
-        ROW_TIME -> {
-          updatedAt = cols.getOrNull(1)?.toLongOrNull() ?: 0L
-        }
-        ROW_ROOT -> {
-          if (cols.size >= 6) {
-            val uri = unescape(cols[1])
-            val name = unescape(cols[2])
-            val segments =
-              unescape(cols[3])
-                .split('/')
-                .filter { it.isNotEmpty() }
-            val trackCount = cols[4].toIntOrNull()?.coerceAtLeast(0) ?: 0
-            val subfolderCount = cols[5].toIntOrNull()?.coerceAtLeast(0) ?: 0
-            if (uri.isNotEmpty()) {
-              roots.add(
-                FolderEntry(
-                  uriString = uri,
-                  name = name,
-                  pathSegments = segments,
-                  trackCount = trackCount,
-                  subfolderCount = subfolderCount,
-                ),
-              )
-            }
+    while (pos < len) {
+      val lineStart = pos
+      var lineEnd = pos
+      while (lineEnd < len && raw[lineEnd] != '\n' && raw[lineEnd] != '\r') {
+        lineEnd++
+      }
+      pos = lineEnd
+      if (pos < len && raw[pos] == '\r') pos++
+      if (pos < len && raw[pos] == '\n') pos++
+
+      if (isBlankRange(raw, lineStart, lineEnd)) continue
+
+      var colCount = 0
+      var colStart = lineStart
+      var cursor = lineStart
+      while (cursor <= lineEnd) {
+        if (cursor == lineEnd || raw[cursor] == '\t') {
+          if (colCount < colStarts.size) {
+            colStarts[colCount] = colStart
+            colEnds[colCount] = cursor
           }
+          colCount++
+          colStart = cursor + 1
         }
-        ROW_TRACK -> {
-          if (cols.size >= 11) {
-            val id = unescape(cols[1])
-            val uri = unescape(cols[2])
-            val title = unescape(cols[3])
-            val artist = unescape(cols[4])
-            val album = unescape(cols[5])
-            val fileName = unescape(cols[6])
-            val folderPath = unescape(cols[7])
-            val durationMs = cols[8].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-            val bitrateKbps = cols[9].toIntOrNull()?.coerceAtLeast(0) ?: 320
-            val sampleRateHz = cols[10].toIntOrNull()?.coerceAtLeast(0) ?: 44_100
-            val channelMode =
-              if (cols.getOrNull(11) == ChannelMode.MONO.name) {
-                ChannelMode.MONO
-              } else {
-                ChannelMode.STEREO
-              }
+        cursor++
+      }
+
+      val tagLen = colEnds[0] - colStarts[0]
+      when {
+        tagLen == ROW_TRACK.length && raw.regionMatches(colStarts[0], ROW_TRACK, 0, ROW_TRACK.length) -> {
+          if (colCount >= 11) {
+            val id = unescapeSlice(raw, colStarts[1], colEnds[1])
+            val uri = unescapeSlice(raw, colStarts[2], colEnds[2])
             if (id.isNotEmpty() && uri.isNotEmpty()) {
+              val title = unescapeSlice(raw, colStarts[3], colEnds[3])
+              val artist = unescapeSlice(raw, colStarts[4], colEnds[4])
+              val album = unescapeSlice(raw, colStarts[5], colEnds[5])
+              val fileName = unescapeSlice(raw, colStarts[6], colEnds[6])
+              val folderPath = unescapeSlice(raw, colStarts[7], colEnds[7])
+              val durationMs = parseLongOrNull(raw, colStarts[8], colEnds[8])?.coerceAtLeast(0L) ?: 0L
+              val bitrateKbps = parseIntOrNull(raw, colStarts[9], colEnds[9])?.coerceAtLeast(0) ?: 320
+              val sampleRateHz = parseIntOrNull(raw, colStarts[10], colEnds[10])?.coerceAtLeast(0) ?: 44_100
+              val channelMode =
+                if (colCount >= 12 &&
+                  (colEnds[11] - colStarts[11]) == 4 &&
+                  raw.regionMatches(colStarts[11], "MONO", 0, 4)
+                ) {
+                  ChannelMode.MONO
+                } else {
+                  ChannelMode.STEREO
+                }
               tracks.add(
                 AudioTrack(
                   id = id,
@@ -150,6 +164,32 @@ class LibraryMetadataCache(
             }
           }
         }
+        tagLen == ROW_ROOT.length && raw.regionMatches(colStarts[0], ROW_ROOT, 0, ROW_ROOT.length) -> {
+          if (colCount >= 6) {
+            val uri = unescapeSlice(raw, colStarts[1], colEnds[1])
+            if (uri.isNotEmpty()) {
+              val name = unescapeSlice(raw, colStarts[2], colEnds[2])
+              val segmentsRaw = unescapeSlice(raw, colStarts[3], colEnds[3])
+              val segments = splitNonEmptySlash(segmentsRaw)
+              val trackCount = parseIntOrNull(raw, colStarts[4], colEnds[4])?.coerceAtLeast(0) ?: 0
+              val subfolderCount = parseIntOrNull(raw, colStarts[5], colEnds[5])?.coerceAtLeast(0) ?: 0
+              roots.add(
+                FolderEntry(
+                  uriString = uri,
+                  name = name,
+                  pathSegments = segments,
+                  trackCount = trackCount,
+                  subfolderCount = subfolderCount,
+                ),
+              )
+            }
+          }
+        }
+        tagLen == ROW_TIME.length && raw.regionMatches(colStarts[0], ROW_TIME, 0, ROW_TIME.length) -> {
+          if (colCount >= 2) {
+            updatedAt = parseLongOrNull(raw, colStarts[1], colEnds[1]) ?: 0L
+          }
+        }
       }
     }
 
@@ -162,31 +202,45 @@ class LibraryMetadataCache(
   }
 
   fun save(snapshot: CachedLibrarySnapshot) {
+    val estimatedCapacity = (64 + snapshot.roots.size * 96 + snapshot.tracks.size * 160).coerceAtLeast(256)
     val content =
-      buildString {
-        appendLine(CACHE_HEADER)
-        append(ROW_TIME).append('\t').appendLine(snapshot.updatedAtEpochMs)
+      buildString(estimatedCapacity) {
+        append(CACHE_HEADER).append('\n')
+        append(ROW_TIME).append('\t').append(snapshot.updatedAtEpochMs).append('\n')
         for (root in snapshot.roots) {
           append(ROW_ROOT).append('\t')
-            .append(escape(root.uriString)).append('\t')
-            .append(escape(root.name)).append('\t')
-            .append(escape(root.pathSegments.joinToString("/"))).append('\t')
+          appendEscaped(root.uriString)
+          append('\t')
+          appendEscaped(root.name)
+          append('\t')
+          for (i in root.pathSegments.indices) {
+            if (i > 0) append('/')
+            appendEscaped(root.pathSegments[i])
+          }
+          append('\t')
             .append(root.trackCount).append('\t')
-            .appendLine(root.subfolderCount)
+            .append(root.subfolderCount).append('\n')
         }
         for (track in snapshot.tracks) {
           append(ROW_TRACK).append('\t')
-            .append(escape(track.id)).append('\t')
-            .append(escape(track.uriString)).append('\t')
-            .append(escape(track.title)).append('\t')
-            .append(escape(track.artist)).append('\t')
-            .append(escape(track.album)).append('\t')
-            .append(escape(track.fileName)).append('\t')
-            .append(escape(track.folderPath)).append('\t')
+          appendEscaped(track.id)
+          append('\t')
+          appendEscaped(track.uriString)
+          append('\t')
+          appendEscaped(track.title)
+          append('\t')
+          appendEscaped(track.artist)
+          append('\t')
+          appendEscaped(track.album)
+          append('\t')
+          appendEscaped(track.fileName)
+          append('\t')
+          appendEscaped(track.folderPath)
+          append('\t')
             .append(track.durationMs).append('\t')
             .append(track.bitrateKbps).append('\t')
             .append(track.sampleRateHz).append('\t')
-            .appendLine(track.channelMode.name)
+            .append(track.channelMode.name).append('\n')
         }
       }
     storage.writeText(cacheKey(snapshot.backend), content)
@@ -229,54 +283,168 @@ class LibraryMetadataCache(
       StorageBackend.MEDIA_STORE -> "mediastore_index.tsv"
     }
 
-  private fun escape(value: String): String =
-    buildString(value.length) {
-      for (ch in value) {
-        when (ch) {
-          '%' -> append("%25")
-          '\t' -> append("%09")
-          '\n' -> append("%0A")
-          '\r' -> append("%0D")
-          else -> append(ch)
+  private fun StringBuilder.appendEscaped(value: String) {
+    var chunkStart = 0
+    for (i in value.indices) {
+      val replacement =
+        when (value[i]) {
+          '%' -> "%25"
+          '\t' -> "%09"
+          '\n' -> "%0A"
+          '\r' -> "%0D"
+          else -> null
         }
+      if (replacement != null) {
+        if (i > chunkStart) append(value, chunkStart, i)
+        append(replacement)
+        chunkStart = i + 1
       }
     }
+    if (chunkStart == 0) {
+      append(value)
+    } else if (chunkStart < value.length) {
+      append(value, chunkStart, value.length)
+    }
+  }
 
-  private fun unescape(value: String): String {
-    if ('%' !in value) return value
-    val out = StringBuilder(value.length)
-    var i = 0
-    while (i < value.length) {
-      val ch = value[i]
-      if (ch == '%' && i + 2 < value.length) {
-        val code = value.substring(i, i + 3).uppercase(Locale.ROOT)
-        when (code) {
-          "%25" -> {
-            out.append('%')
-            i += 3
-            continue
+  private fun unescapeSlice(
+    raw: String,
+    start: Int,
+    end: Int,
+  ): String {
+    var firstPercent = -1
+    var i = start
+    while (i < end) {
+      if (raw[i] == '%') {
+        firstPercent = i
+        break
+      }
+      i++
+    }
+    if (firstPercent < 0) return raw.substring(start, end)
+
+    val out = StringBuilder(end - start)
+    if (firstPercent > start) out.append(raw, start, firstPercent)
+    var chunkStart = firstPercent
+    i = firstPercent
+    while (i < end) {
+      if (raw[i] == '%' && i + 2 < end) {
+        val c1 = raw[i + 1]
+        val c2 = raw[i + 2]
+        val decodedChar =
+          when {
+            c1 == '2' && c2 == '5' -> '%'
+            c1 == '0' && c2 == '9' -> '\t'
+            c1 == '0' && (c2 == 'A' || c2 == 'a') -> '\n'
+            c1 == '0' && (c2 == 'D' || c2 == 'd') -> '\r'
+            else -> '\u0000'
           }
-          "%09" -> {
-            out.append('\t')
-            i += 3
-            continue
-          }
-          "%0A" -> {
-            out.append('\n')
-            i += 3
-            continue
-          }
-          "%0D" -> {
-            out.append('\r')
-            i += 3
-            continue
-          }
+        if (decodedChar != '\u0000') {
+          if (i > chunkStart) out.append(raw, chunkStart, i)
+          out.append(decodedChar)
+          i += 3
+          chunkStart = i
+          continue
         }
       }
-      out.append(ch)
-      i += 1
+      i++
     }
+    if (chunkStart < end) out.append(raw, chunkStart, end)
     return out.toString()
+  }
+
+  private fun trimmedRangeEquals(
+    raw: String,
+    start: Int,
+    end: Int,
+    expected: String,
+  ): Boolean {
+    var s = start
+    var e = end
+    while (s < e && raw[s].isWhitespace()) s++
+    while (e > s && raw[e - 1].isWhitespace()) e--
+    return (e - s) == expected.length && raw.regionMatches(s, expected, 0, expected.length)
+  }
+
+  private fun isBlankRange(
+    raw: String,
+    start: Int,
+    end: Int,
+  ): Boolean {
+    for (i in start until end) {
+      if (!raw[i].isWhitespace()) return false
+    }
+    return true
+  }
+
+  private fun splitNonEmptySlash(value: String): List<String> {
+    if (value.isEmpty()) return emptyList()
+    val result = ArrayList<String>()
+    var segStart = 0
+    val len = value.length
+    var i = 0
+    while (i <= len) {
+      if (i == len || value[i] == '/') {
+        if (i > segStart) result.add(value.substring(segStart, i))
+        segStart = i + 1
+      }
+      i++
+    }
+    return result
+  }
+
+  private fun parseLongOrNull(
+    raw: String,
+    start: Int,
+    end: Int,
+  ): Long? {
+    if (start >= end) return null
+    var i = start
+    var negative = false
+    val first = raw[i]
+    if (first == '-') {
+      negative = true
+      i++
+    } else if (first == '+') {
+      i++
+    }
+    if (i >= end) return null
+    if (end - i > 18) return raw.substring(start, end).toLongOrNull()
+    var result = 0L
+    while (i < end) {
+      val digit = raw[i] - '0'
+      if (digit < 0 || digit > 9) return null
+      result = result * 10L + digit
+      i++
+    }
+    return if (negative) -result else result
+  }
+
+  private fun parseIntOrNull(
+    raw: String,
+    start: Int,
+    end: Int,
+  ): Int? {
+    if (start >= end) return null
+    var i = start
+    var negative = false
+    val first = raw[i]
+    if (first == '-') {
+      negative = true
+      i++
+    } else if (first == '+') {
+      i++
+    }
+    if (i >= end) return null
+    if (end - i > 9) return raw.substring(start, end).toIntOrNull()
+    var result = 0
+    while (i < end) {
+      val digit = raw[i] - '0'
+      if (digit < 0 || digit > 9) return null
+      result = result * 10 + digit
+      i++
+    }
+    return if (negative) -result else result
   }
 
   private companion object {

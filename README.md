@@ -82,6 +82,7 @@ DroidAmp follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH[-alpha.N|-be
 - [DESIGN.md](DESIGN.md) — Product, UX, visual, and technical architecture specification
 - [DECISIONS.md](DECISIONS.md) — Architectural & UX Decision Log (ADR-001 through ADR-025)
 - [SETTINGS_ROADMAP.md](SETTINGS_ROADMAP.md) — Milestone 6 Settings roadmap (Classic Winamp 1:1 ↔ Mobile-Optimized)
+- [MOTION_ROADMAP.md](MOTION_ROADMAP.md) — Hardware motion language, Motion Lab Quick Wins & deeper craft motion roadmap
 - [WORKFLOW.md](WORKFLOW.md) — Agentic development workflow & verification playbook
 - [RETROSPECTIVE_M2_M4.md](RETROSPECTIVE_M2_M4.md) — Milestones 2–4 build & verification retrospective
 - [FDROID.md](FDROID.md) — F-Droid submission metadata & checklist

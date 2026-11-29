@@ -3,6 +3,7 @@ package com.droidamp.player.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -32,12 +33,13 @@ fun TransportHardwareGlyph(
 ) {
   val skin = LocalDroidAmpSkin.current
   val etchColor = skin.bevel.highlightOuter.copy(alpha = 0.55f)
+  val path = remember { Path() }
   Canvas(modifier = modifier.size(glyphSize)) {
     val w = size.width
     val h = size.height
     val etchOffset = Offset(1f, 1f)
-    drawTransportGlyph(type = type, color = etchColor, width = w, height = h, offset = etchOffset)
-    drawTransportGlyph(type = type, color = tint, width = w, height = h, offset = Offset.Zero)
+    drawTransportGlyph(path = path, type = type, color = etchColor, width = w, height = h, offset = etchOffset)
+    drawTransportGlyph(path = path, type = type, color = tint, width = w, height = h, offset = Offset.Zero)
   }
 }
 
@@ -85,8 +87,10 @@ fun VfdStatusGlyph(
       PlaybackStatus.PAUSED -> TransportIconType.PAUSE
       PlaybackStatus.STOPPED -> TransportIconType.STOP
     }
+  val path = remember { Path() }
   Canvas(modifier = modifier.size(glyphSize)) {
     drawTransportGlyph(
+      path = path,
       type = iconType,
       color = activeColor,
       width = size.width,
@@ -97,6 +101,7 @@ fun VfdStatusGlyph(
 }
 
 private fun DrawScope.drawTransportGlyph(
+  path: Path,
   type: TransportIconType,
   color: Color,
   width: Float,
@@ -112,13 +117,11 @@ private fun DrawScope.drawTransportGlyph(
 
   when (type) {
     TransportIconType.PLAY -> {
-      val path =
-        Path().apply {
-          moveTo(ox + padX + innerW * 0.10f, oy + padY)
-          lineTo(ox + width - padX, oy + height * 0.5f)
-          lineTo(ox + padX + innerW * 0.10f, oy + height - padY)
-          close()
-        }
+      path.rewind()
+      path.moveTo(ox + padX + innerW * 0.10f, oy + padY)
+      path.lineTo(ox + width - padX, oy + height * 0.5f)
+      path.lineTo(ox + padX + innerW * 0.10f, oy + height - padY)
+      path.close()
       drawPath(path = path, color = color)
     }
 
@@ -159,22 +162,19 @@ private fun DrawScope.drawTransportGlyph(
       val triLeft = ox + padX + barW + innerW * 0.06f
       val triMid = triLeft + (innerW - barW - innerW * 0.06f) * 0.5f
       val triRight = ox + width - padX
-      val tri1 =
-        Path().apply {
-          moveTo(triMid, oy + padY)
-          lineTo(triLeft, oy + height * 0.5f)
-          lineTo(triMid, oy + height - padY)
-          close()
-        }
-      val tri2 =
-        Path().apply {
-          moveTo(triRight, oy + padY)
-          lineTo(triMid, oy + height * 0.5f)
-          lineTo(triRight, oy + height - padY)
-          close()
-        }
-      drawPath(tri1, color)
-      drawPath(tri2, color)
+      path.rewind()
+      path.moveTo(triMid, oy + padY)
+      path.lineTo(triLeft, oy + height * 0.5f)
+      path.lineTo(triMid, oy + height - padY)
+      path.close()
+      drawPath(path, color)
+
+      path.rewind()
+      path.moveTo(triRight, oy + padY)
+      path.lineTo(triMid, oy + height * 0.5f)
+      path.lineTo(triRight, oy + height - padY)
+      path.close()
+      drawPath(path, color)
     }
 
     TransportIconType.NEXT -> {
@@ -183,22 +183,19 @@ private fun DrawScope.drawTransportGlyph(
       val triLeft = ox + padX
       val triRight = barX - innerW * 0.06f
       val triMid = (triLeft + triRight) * 0.5f
-      val tri1 =
-        Path().apply {
-          moveTo(triLeft, oy + padY)
-          lineTo(triMid, oy + height * 0.5f)
-          lineTo(triLeft, oy + height - padY)
-          close()
-        }
-      val tri2 =
-        Path().apply {
-          moveTo(triMid, oy + padY)
-          lineTo(triRight, oy + height * 0.5f)
-          lineTo(triMid, oy + height - padY)
-          close()
-        }
-      drawPath(tri1, color)
-      drawPath(tri2, color)
+      path.rewind()
+      path.moveTo(triLeft, oy + padY)
+      path.lineTo(triMid, oy + height * 0.5f)
+      path.lineTo(triLeft, oy + height - padY)
+      path.close()
+      drawPath(path, color)
+
+      path.rewind()
+      path.moveTo(triMid, oy + padY)
+      path.lineTo(triRight, oy + height * 0.5f)
+      path.lineTo(triMid, oy + height - padY)
+      path.close()
+      drawPath(path, color)
       drawRect(
         color = color,
         topLeft = Offset(barX, oy + padY),
@@ -208,14 +205,12 @@ private fun DrawScope.drawTransportGlyph(
 
     TransportIconType.EJECT -> {
       val triBottom = oy + padY + innerH * 0.62f
-      val tri =
-        Path().apply {
-          moveTo(ox + width * 0.5f, oy + padY)
-          lineTo(ox + width - padX, triBottom)
-          lineTo(ox + padX, triBottom)
-          close()
-        }
-      drawPath(tri, color)
+      path.rewind()
+      path.moveTo(ox + width * 0.5f, oy + padY)
+      path.lineTo(ox + width - padX, triBottom)
+      path.lineTo(ox + padX, triBottom)
+      path.close()
+      drawPath(path, color)
       val barH = innerH * 0.22f
       drawRect(
         color = color,
@@ -254,11 +249,15 @@ fun BackArrowHardwareGlyph(
 ) {
   val skin = LocalDroidAmpSkin.current
   val etchColor = skin.bevel.highlightOuter.copy(alpha = 0.45f)
+  val headPath = remember { Path() }
   Canvas(modifier = modifier.size(glyphSize)) {
-    drawBackArrowGlyph(color = etchColor, offset = Offset(1f, 1f))
-    drawBackArrowGlyph(color = tint, offset = Offset.Zero)
+    drawBackArrowGlyph(path = headPath, color = etchColor, offset = Offset(1f, 1f))
+    drawBackArrowGlyph(path = headPath, color = tint, offset = Offset.Zero)
   }
 }
+
+private val GEAR_SPOKE_COS = FloatArray(8) { i -> kotlin.math.cos(i * kotlin.math.PI / 4.0).toFloat() }
+private val GEAR_SPOKE_SIN = FloatArray(8) { i -> kotlin.math.sin(i * kotlin.math.PI / 4.0).toFloat() }
 
 private fun DrawScope.drawGearGlyph(
   color: Color,
@@ -271,9 +270,8 @@ private fun DrawScope.drawGearGlyph(
   val rHole = minOf(size.width, size.height) * 0.13f
 
   for (i in 0 until 8) {
-    val angle = (i * kotlin.math.PI / 4.0)
-    val cosA = kotlin.math.cos(angle).toFloat()
-    val sinA = kotlin.math.sin(angle).toFloat()
+    val cosA = GEAR_SPOKE_COS[i]
+    val sinA = GEAR_SPOKE_SIN[i]
     drawLine(
       color = color,
       start = Offset(cx + cosA * (rRing * 0.7f), cy + sinA * (rRing * 0.7f)),
@@ -295,6 +293,7 @@ private fun DrawScope.drawGearGlyph(
 }
 
 private fun DrawScope.drawBackArrowGlyph(
+  path: Path,
   color: Color,
   offset: Offset,
 ) {
@@ -307,14 +306,12 @@ private fun DrawScope.drawBackArrowGlyph(
   val headBackX = ox + size.width * 0.50f
   val rightX = ox + size.width - padX
 
-  val head =
-    Path().apply {
-      moveTo(tipX, midY)
-      lineTo(headBackX, oy + padY)
-      lineTo(headBackX, oy + size.height - padY)
-      close()
-    }
-  drawPath(head, color)
+  path.rewind()
+  path.moveTo(tipX, midY)
+  path.lineTo(headBackX, oy + padY)
+  path.lineTo(headBackX, oy + size.height - padY)
+  path.close()
+  drawPath(path, color)
   drawRect(
     color = color,
     topLeft = Offset(headBackX - 1f, midY - size.height * 0.12f),

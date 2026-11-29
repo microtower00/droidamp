@@ -307,6 +307,32 @@ class SkinRepositoryRecoveryTest {
     assertEquals("Winamp3 Classified v5.5", safeNotice.failedSkinName)
   }
 
+  @Test
+  fun initialSkinHydrationFlagTransitionsOnlyAfterColdBootCompletes() = runTest {
+    val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+    val gateway = FakeSkinStorageGateway()
+    val validZip =
+      WszSkinParserTest.buildTestZip(
+        "droidamp.json" to """{"schemaVersion":1,"name":"Cyber Gold","author":"Test"}""".toByteArray(),
+      )
+    gateway.writeImportedSkin("cyber_gold.wsz", validZip)
+
+    val repo =
+      AndroidSkinRepository(
+        storageGateway = gateway,
+        preferencesStore = InMemorySkinPreferencesStore(activeId = "imported:cyber_gold.wsz"),
+        scope = CoroutineScope(dispatcher),
+        loader = loader,
+        ioDispatcher = dispatcher,
+      )
+
+    assertFalse(repo.isInitialSkinHydrated.value)
+    testScheduler.advanceUntilIdle()
+    assertTrue(repo.isInitialSkinHydrated.value)
+    assertEquals("imported:cyber_gold.wsz", repo.activeSkin.value.id)
+    assertEquals("Cyber Gold", repo.activeSkin.value.displayName)
+  }
+
   private class FakeSkinStorageGateway : SkinStorageGateway {
     private val bundled = LinkedHashMap<String, ByteArray>()
     private val imported = LinkedHashMap<String, ByteArray>()

@@ -6,6 +6,7 @@
 - **Privacy / Network**: Strictly offline — zero `INTERNET` permission, zero analytics, zero telemetry.
 - **In-App Purity**: Pure Winamp hardware UI inside the app (no album art clutter). Embedded / folder album art is exposed only to Android system surfaces (lockscreen, media notification, Bluetooth/Android Auto).
 - **Decision Log**: See [DECISIONS.md](DECISIONS.md) for the rationale behind every product, UX, and architectural choice.
+- **Motion Language & Roadmap**: See [MOTION_ROADMAP.md](MOTION_ROADMAP.md) for DroidAmp's solid-state mechanical motion laws, Motion Lab quick wins, and deeper craft kinetic specifications.
 
 ---
 
@@ -83,12 +84,17 @@ Every UI component renders through an abstract `DroidAmpSkin` interface (never h
 ## 4. Audio Engine & DSP Pipeline
 
 - **Playback Core**: **AndroidX Media3 (ExoPlayer)** hosted inside a foreground `MediaSessionService` for background playback, gapless transitions, lockscreen/notification artwork & controls, Bluetooth AVRCP metadata, audio focus, and headphone-unplug handling.
-- **Custom PCM `AudioProcessor` Chain** (inline on decoded PCM — **no `RECORD_AUDIO` permission needed**):
-  1. **ReplayGain Processor**: Applies Track/Album ReplayGain metadata (ID3 `TXXX:REPLAYGAIN_*` / Vorbis comments) + preamp & clipping prevention.
-  2. **10-Band Biquad Peaking EQ + Preamp**: True Winamp center frequencies (`60, 170, 310, 600, 1k, 3k, 6k, 12k, 14k, 16k Hz`), ±12dB range, bypassable via `ON`, auto-switched per folder/track when `AUTO` is enabled.
-  3. **Internal Gain & Stereo Balance Processor**: Independent Winamp volume (`0..255` logarithmic taper, cold-launch-only reset when stopped) + L/R stereo balance (`-127..+127`).
-  4. **Crossfade Controller**: Smooth configurable overlap/fade (0–12s) when enabled, cleanly bypassed for gapless playback.
-  5. **Lock-Free FFT & Waveform Tap**: Ring buffer feeding the Compose Canvas VFD visualizer (60fps 19-band Winamp-style spectrum analyzer with falling peak dots + real-time oscilloscope).
+- **Modular 32-Bit Float PCM `AudioProcessor` Chain** (`AudiophileFeatureFlags` compile-time feature switches; inline on decoded PCM — **no `RECORD_AUDIO` or `BLUETOOTH*` permission needed**):
+  1. **Float Normalizer (`FloatPipelineNormalizerProcessor`)**: Upgrades incoming 16-bit, 24-bit, and 32-bit integer PCM into internal 32-bit float (`C.ENCODING_PCM_FLOAT`) headroom (bypassed in Bit-Perfect USB mode).
+  2. **ReplayGain 2.0 Processor**: Applies Track/Album ReplayGain metadata (ID3 `TXXX:REPLAYGAIN_*`, Vorbis comments, LAME headers, MP4 `mdta`, or cached EBU R128 measurements), tagged + untagged preamp (`-4.0 dB` default), and toggleable peak-clipping guard.
+  3. **24-Band Parametric EQ (`ParametricEqProcessor`)**: Stacked 64-bit `Double` DF2T stage with Vicanek matched-Z Nyquist de-cramping and RBJ biquad topologies (`Peaking`, `Low/High Shelf`, `Low/High Pass`, `Notch`, `All-Pass`), 10 ms coefficient ramping, AutoEQ `.txt` import/export, and zero-permission per-device auto-profiles (`AudioDeviceCallback`).
+  4. **10-Band Classic Winamp EQ + Preamp**: True Winamp center frequencies (`60, 170, 310, 600, 1k, 3k, 6k, 12k, 14k, 16k Hz`), ±12 dB range, 10 ms smooth ramp, analytical VFD curve plot, auto-switched per folder/track when `AUTO` is enabled.
+  5. **BS2B Headphone Crossfeed (`Bs2bCrossfeedProcessor`)**: First-order stereo IIR crossfeed (`Subtle`, `Chu Moy`, `Jan Meier`, `Custom`) with exact mono unity and automatic Headphones/USB-only routing bypass.
+  6. **Internal Gain, Balance & A/B Trim**: Independent Winamp volume (`0..255` logarithmic taper, cold-launch-only reset when stopped), L/R balance (`-127..+127`), and loudness-matched A/B true bypass preamp trim.
+  7. **Soft-Knee Lookahead Limiter (`SoftKneeLimiterProcessor`)**: 2.5 ms stereo-linked lookahead limiter converging smoothly below `-0.1 dBFS` (OFF by default to preserve classic Winamp clipping until enabled).
+  8. **Lock-Free 4× True-Peak & FFT/Waveform Tap (`VisualizerTapProcessor`)**: 48-tap polyphase oversampled True-Peak (`VU_TRUE_PEAK` mode + sticky tap-to-clear `CLIP` corner indicator) and 60fps 19-band FFT/oscilloscope ring buffer.
+  9. **Output Dither & Clamping (`OutputDitherProcessor`)**: Final `[-1.0f, 1.0f]` ceiling clamp on float streams plus optional TPDF / 1st-order noise-shaped dither when quantizing to 16-bit PCM.
+  10. **Crossfade Controller & USB DAC Router**: Dual-deck equal-power crossfade (`0–12s`, bypassed for gapless or bit-perfect USB) and Android 14+ `AudioMixerAttributes` routing (`Native Rate DSP` default vs. ear-safe `Bit-Perfect USB`).
 
 ---
 
@@ -137,7 +143,13 @@ Core parsers and serializers are implemented in the domain/data layer early (tho
    - **Shared `DroidAmpFileSniffer` & "Inform + Allow Overriding" Recovery**: Cross-format wrong-slot redirect dialogs across M5 & M6, plus explicit user notice + override actions for partial skins, contrast guard, safe-boot fallback, revoked folders, denied permissions, stale cached tracks, and partial `.ini`/`.q1`/`.q2` imports.
    - **About DroidAmp**: Version, GPL-3.0-or-later, "100% Offline · Zero Network Permissions" badge, Open-Source Credits, and clickable GitHub repo link.
    - *Deferred Post-M6*: Collapsible Settings Search (`🔍` if settings exceed ~25 items) and Self-Hosted Streaming (`Navidrome`/`OpenSubsonic`/`Jellyfin` via pluggable `Music Source`, separate `net` flavor or v2 to preserve `ADR-013`).
-7. **Milestone 7 — Hardening, Release & F-Droid Submission** *(Planned — see [FDROID.md](FDROID.md))*:
+7. **Milestone 7 — Audiophile Engine (`feat/audiophile-engine`)** *(Done)*:
+   - **Modular Architecture (`AudiophileFeatureFlags`)**: Every pillar gated cleanly so subsystems can be toggled or compiled out cleanly.
+   - **32-Bit Float Bus, Limiter, Dither & True Peak**: End-to-end `PCM_FLOAT` internal processing, TPDF & noise-shaped dither, opt-in 2.5 ms soft-knee lookahead limiter, 4× oversampled True-Peak / VU meters (`VU_TRUE_PEAK`), and sticky `CLIP` badge inside VFD.
+   - **24-Band Parametric EQ & Vicanek Matched-Z Biquads**: 64-bit `Double` DF2T filters (`Peaking`, `Low/High Shelf`, `Low/High Pass`, `Notch`, `All-Pass`), 10 ms slider ramp smoothing, true analytical VFD curve graph, AutoEQ `.txt` import/export, and zero-permission per-device auto-profiles (`AudioDeviceCallback`).
+   - **BS2B Crossfeed & EBU R128 Smart Loudness Scanner**: Mono-unity stereo BS2B crossfeed with automatic speaker bypass, MP4 `mdta` tag parsing, untagged preamp + clipping control, and non-destructive offline EBU R128 (`-18.0 LUFS`) scanner with **Smart Queue Pre-Scan** + on-demand Library Album scan.
+   - **Android 14+ USB DAC & Signal Path Inspector**: Decimal `44.1 KHZ` readout, tappable `[KBPS][KHZ]` **Signal Path Inspector** popup with live 3-hop telemetry & loudness-matched **A/B True Bypass**, `NATIVE_RATE_DSP` default, and ear-safe confirmed `BIT_PERFECT_USB`.
+8. **Milestone 8 — Hardening, Release & F-Droid Submission** *(Planned — see [FDROID.md](FDROID.md))*:
    - Resolve Tier 5 crossfade/error edge cases (`G-1`..`G-6` in [RETROSPECTIVE_M2_M4.md](RETROSPECTIVE_M2_M4.md)) and update Android instrumented E2E suites for the final v2 UI.
    - Cut tagged release on `release` (including `LICENSE`, `dependenciesInfo = false`, updated `README.md` & `fastlane/` screenshots, and optional `512×512` `fastlane/metadata/android/en-US/images/icon.png`).
    - Fork `https://gitlab.com/fdroid/fdroiddata`, add `metadata/com.droidamp.player.yml` from [FDROID.md](FDROID.md), and open the F-Droid Merge Request.

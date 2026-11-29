@@ -1,5 +1,15 @@
 package com.droidamp.player.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,14 +22,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.audio.audiophile.LoudnessScanProgress
+import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
+import com.droidamp.player.audio.service.AudioOutputDeviceInfo
+import com.droidamp.player.domain.model.Bs2bPreset
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.LibraryScanState
 import com.droidamp.player.domain.model.ManagedSafFolder
 import com.droidamp.player.domain.model.ReplayGainMode
 import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.skin.LocalDroidAmpSkin
+import com.droidamp.player.skin.SkinEntry
+import com.droidamp.player.skin.SkinRenderMode
+import com.droidamp.player.skin.SkinSettingsState
 import com.droidamp.player.storage.AppPreferences
 import com.droidamp.player.storage.AudioBufferMode
 import com.droidamp.player.storage.KeepScreenOnMode
@@ -28,7 +52,9 @@ import com.droidamp.player.storage.StartupVolumeMode
 import com.droidamp.player.storage.TrackTransitionMode
 import com.droidamp.player.storage.VolumeKeyMode
 import com.droidamp.player.ui.components.BeveledButton
+import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.SliderTrackStyle
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class SettingsRoute {
@@ -36,8 +62,18 @@ enum class SettingsRoute {
   SKINS,
   MANAGE_FOLDERS,
   EQ_PRESETS,
+  AUDIOPHILE_DSP,
+  PARAMETRIC_EQ,
   WINAMP_MIGRATION,
   ABOUT,
+}
+
+private enum class SettingsAccordion {
+  CONTROLS,
+  MUSIC_LIBRARY,
+  APPEARANCE,
+  AUDIO_PLAYBACK,
+  DATA_ABOUT,
 }
 
 @Composable
@@ -64,8 +100,35 @@ fun SettingsScreen(
   showBackButton: Boolean = true,
   userPresetCount: Int = 0,
   autoEqRuleCount: Int = 0,
+  loudnessScanProgress: LoudnessScanProgress = LoudnessScanProgress(),
+  parametricEqState: ParametricEqState = ParametricEqState(),
+  activeOutputDevice: AudioOutputDeviceInfo = AudioOutputDeviceInfo.PHONE_SPEAKER,
+  usbDacRouteStatus: UsbDacRouteStatus = UsbDacRouteStatus(),
+  onSetReplayGainUntaggedPreampDb: (Float) -> Unit = {},
+  onSetReplayGainPreventClipping: (Boolean) -> Unit = {},
+  onSetSmartQueueLoudnessScanEnabled: (Boolean) -> Unit = {},
+  onStartLibraryLoudnessScan: () -> Unit = {},
+  onCancelLibraryLoudnessScan: () -> Unit = {},
+  onClearLoudnessCache: () -> Unit = {},
+  availableSkins: List<SkinEntry> = emptyList(),
+  activeSkinId: String = "",
+  skinSettings: SkinSettingsState = SkinSettingsState(),
+  onSelectSkin: (String) -> Unit = {},
+  onImportSkinClick: () -> Unit = {},
+  onDeleteImportedSkin: (SkinEntry) -> Unit = {},
+  onSetLegacyRenderMode: (SkinRenderMode) -> Unit = {},
+  onSetAutoContrastGuard: (Boolean) -> Unit = {},
+  onRefreshSkins: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
+  var expandedAccordion by rememberSaveable { mutableStateOf<SettingsAccordion?>(null) }
+  val toggleAccordion: (SettingsAccordion) -> Unit = { target ->
+    val expanding = expandedAccordion != target
+    expandedAccordion = if (expanding) target else null
+    if (expanding && target == SettingsAccordion.APPEARANCE) {
+      onRefreshSkins()
+    }
+  }
 
   SettingsSubScreenScaffold(
     title = "SETTINGS",
@@ -82,8 +145,24 @@ fun SettingsScreen(
           .padding(horizontal = 8.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      SettingsSectionHeader(title = "CONTROLS")
-      SettingsCardWell {
+      val controlsSummary =
+        buildString {
+          append(
+            if (appPreferences.volumeKeyMode == VolumeKeyMode.INDEPENDENT_DECK) {
+              "Independent Vol"
+            } else {
+              "Sync Vol"
+            },
+          )
+          append(if (appPreferences.hapticFeedbackEnabled) " · Haptics ON" else " · Haptics OFF")
+          append(if (appPreferences.deckGesturesEnabled) " · Gestures ON" else " · Gestures OFF")
+        }
+      SettingsAccordionCard(
+        title = "CONTROLS",
+        summary = controlsSummary,
+        isExpanded = expandedAccordion == SettingsAccordion.CONTROLS,
+        onToggle = { toggleAccordion(SettingsAccordion.CONTROLS) },
+      ) {
         SettingsSegmentedRow(
           title = "Hardware Volume Keys",
           subtitle = "Sync matches Android media volume; Independent controls DroidAmp's deck volume separately.",
@@ -124,7 +203,8 @@ fun SettingsScreen(
         )
         SettingsDivider()
         SettingsSegmentedRow(
-          title = "Queue Tap Action",
+          title = "Play Track in Queue",
+          subtitle = "Double-Tap selects first and plays on second tap; Single-Tap plays immediately.",
           options =
             listOf(
               SegmentedOption(QueueTapAction.DOUBLE_TAP, "Double-Tap", isOg = true),
@@ -139,10 +219,40 @@ fun SettingsScreen(
           checked = appPreferences.hapticFeedbackEnabled,
           onCheckedChange = { enabled -> onUpdatePreferences { it.copy(hapticFeedbackEnabled = enabled) } },
         )
+        SettingsDivider()
+        SettingsToggleRow(
+          title = "2-Finger Deck Gestures",
+          subtitle = "Swipe right/left with 2 fingers on the deck for next/prev track; 2-finger double-tap to play/pause.",
+          checked = appPreferences.deckGesturesEnabled,
+          onCheckedChange = { enabled -> onUpdatePreferences { it.copy(deckGesturesEnabled = enabled) } },
+        )
       }
 
-      SettingsSectionHeader(title = "MUSIC LIBRARY")
-      SettingsCardWell {
+      val accessibleFolders = managedSafFolders.count { it.isAccessible }
+      val lostFolders = managedSafFolders.count { !it.isAccessible }
+      val libraryActionNeeded =
+        (storageBackend == StorageBackend.SAF && lostFolders > 0) ||
+          (storageBackend != StorageBackend.SAF && !scanState.hasAudioPermission)
+      val librarySummary =
+        buildString {
+          append(
+            if (storageBackend == StorageBackend.SAF) {
+              "Selected Folders ($accessibleFolders)"
+            } else {
+              "All Device Music"
+            },
+          )
+          append(" · ${scanState.cachedTrackCount} tracks")
+          if (scanState.isRefreshing) append(" · Scanning...")
+        }
+      SettingsAccordionCard(
+        title = "MUSIC LIBRARY",
+        summary = librarySummary,
+        badgeText = if (libraryActionNeeded) "ACTION NEEDED" else null,
+        badgeColor = skin.vfd.ledAmber,
+        isExpanded = expandedAccordion == SettingsAccordion.MUSIC_LIBRARY,
+        onToggle = { toggleAccordion(SettingsAccordion.MUSIC_LIBRARY) },
+      ) {
         SettingsSegmentedRow(
           title = "Music Source",
           subtitle = "All Device Music scans your whole device; Selected Folders scans only folders you choose.",
@@ -155,20 +265,18 @@ fun SettingsScreen(
           onSelect = onSelectMusicSource,
         )
 
-        if (storageBackend == StorageBackend.SAF) {
+        SettingsConditionalSlot(visible = storageBackend == StorageBackend.SAF) {
           SettingsDivider()
-          val accessibleCount = managedSafFolders.count { it.isAccessible }
-          val lostCount = managedSafFolders.count { !it.isAccessible }
           val summary =
             when {
               managedSafFolders.isEmpty() -> "No folders linked yet"
-              lostCount > 0 -> "$accessibleCount active · $lostCount access lost"
-              else -> "$accessibleCount folders linked"
+              lostFolders > 0 -> "$accessibleFolders active · $lostFolders access lost"
+              else -> "$accessibleFolders folders linked"
             }
           SettingsNavRow(
             title = "Manage Folders",
             valueSummary = summary,
-            badgeText = if (lostCount > 0) "ACTION NEEDED" else null,
+            badgeText = if (lostFolders > 0) "ACTION NEEDED" else null,
             badgeColor = skin.vfd.ledAmber,
             onClick = { onNavigate(SettingsRoute.MANAGE_FOLDERS) },
           )
@@ -180,7 +288,10 @@ fun SettingsScreen(
               modifier = Modifier.fillMaxWidth().height(34.dp),
             )
           }
-        } else if (!scanState.hasAudioPermission) {
+        }
+        SettingsConditionalSlot(
+          visible = storageBackend != StorageBackend.SAF && !scanState.hasAudioPermission,
+        ) {
           SettingsDivider()
           Text(
             text = "Audio permission is required to read All Device Music.",
@@ -223,18 +334,61 @@ fun SettingsScreen(
         )
       }
 
-      SettingsSectionHeader(title = "APPEARANCE")
-      SettingsCardWell {
-        SettingsNavRow(
-          title = "Skins",
-          valueSummary = activeSkinName,
-          onClick = { onNavigate(SettingsRoute.SKINS) },
+      SettingsAccordionCard(
+        title = "APPEARANCE",
+        summary = "Skin: $activeSkinName",
+        isExpanded = expandedAccordion == SettingsAccordion.APPEARANCE,
+        onToggle = { toggleAccordion(SettingsAccordion.APPEARANCE) },
+      ) {
+        AppearanceSkinSelectorContent(
+          availableSkins = availableSkins,
+          activeSkinId = activeSkinId,
+          skinSettings = skinSettings,
+          onSelectSkin = onSelectSkin,
+          onImportSkinClick = onImportSkinClick,
+          onDeleteImportedSkin = onDeleteImportedSkin,
+          onSetLegacyRenderMode = onSetLegacyRenderMode,
+          onSetAutoContrastGuard = onSetAutoContrastGuard,
         )
       }
 
-      SettingsSectionHeader(title = "AUDIO & PLAYBACK")
-      SettingsCardWell {
-        SettingsRadioGroup(
+      val audiophileSummaryParts = buildList {
+        if (dspSettings.abTrueBypassEnabled) add("A/B Bypass")
+        if (dspSettings.limiterEnabled && AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER) add("Limiter")
+        if (parametricEqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) add("PEQ")
+        if (dspSettings.bs2bPreset != Bs2bPreset.OFF && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
+          add("BS2B ${dspSettings.bs2bPreset.displayName}")
+        }
+        if (usbDacRouteStatus.isUsbDacConnected) {
+          add("DAC ${usbDacRouteStatus.activeMode.name}")
+        } else {
+          add(activeOutputDevice.displayName)
+        }
+      }
+      val transitionLabel =
+        when (appPreferences.trackTransitionMode) {
+          TrackTransitionMode.STANDARD -> "Standard"
+          TrackTransitionMode.GAPLESS -> "Gapless"
+          TrackTransitionMode.CROSSFADE -> "Crossfade ${appPreferences.crossfadeDurationSec}s"
+        }
+      val audioSummary =
+        buildString {
+          append("$transitionLabel · RG ${dspSettings.replayGainMode.name}")
+          if (parametricEqState.enabled && AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ) {
+            append(" · PEQ ON")
+          }
+          if (dspSettings.bs2bPreset != Bs2bPreset.OFF && AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED) {
+            append(" · BS2B")
+          }
+        }
+      SettingsAccordionCard(
+        title = "AUDIO & PLAYBACK",
+        summary = audioSummary,
+        badgeText = if (usbDacRouteStatus.isBitPerfectActive) "BIT-PERFECT" else null,
+        isExpanded = expandedAccordion == SettingsAccordion.AUDIO_PLAYBACK,
+        onToggle = { toggleAccordion(SettingsAccordion.AUDIO_PLAYBACK) },
+      ) {
+        SettingsSegmentedRow(
           title = "Track Transition",
           options =
             listOf(
@@ -246,12 +400,14 @@ fun SettingsScreen(
           onSelect = onSetTrackTransitionMode,
         )
 
-        if (appPreferences.trackTransitionMode == TrackTransitionMode.CROSSFADE) {
+        SettingsConditionalSlot(
+          visible = appPreferences.trackTransitionMode == TrackTransitionMode.CROSSFADE,
+        ) {
           SettingsDivider()
-          val secRange =
+          val crossfadeSteps =
             (AppPreferences.MAX_CROSSFADE_DURATION_SEC - AppPreferences.MIN_CROSSFADE_DURATION_SEC)
               .coerceAtLeast(1)
-              .toFloat()
+          val secRange = crossfadeSteps.toFloat()
           val norm =
             (appPreferences.crossfadeDurationSec - AppPreferences.MIN_CROSSFADE_DURATION_SEC)
               .toFloat() / secRange
@@ -259,6 +415,8 @@ fun SettingsScreen(
             title = "Crossfade Duration",
             valueLabel = "${appPreferences.crossfadeDurationSec}s",
             value0To1 = norm,
+            stepCount = crossfadeSteps,
+            hapticOnDetent = true,
             onValueChange = { frac ->
               val sec =
                 (AppPreferences.MIN_CROSSFADE_DURATION_SEC + (frac * secRange).roundToInt())
@@ -281,7 +439,9 @@ fun SettingsScreen(
           onSelect = onSetReplayGainMode,
         )
 
-        if (dspSettings.replayGainMode != ReplayGainMode.OFF) {
+        SettingsConditionalSlot(
+          visible = dspSettings.replayGainMode != ReplayGainMode.OFF,
+        ) {
           SettingsDivider()
           val clampedDb = dspSettings.replayGainPreampDb.coerceIn(-12f, 12f)
           val normPreamp = (clampedDb + 12f) / 24f
@@ -290,11 +450,109 @@ fun SettingsScreen(
             valueLabel = "%+.1f dB".format(clampedDb),
             value0To1 = normPreamp,
             trackStyle = SliderTrackStyle.CENTER_BALANCE,
+            stepCount = 48,
+            hapticOnDetent = true,
+            centerDetentHaptic = true,
+            onDoubleTap = { onSetReplayGainPreampDb(0f) },
             onValueChange = { frac ->
               val snappedHalf = (((frac * 24f - 12f) * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
               onSetReplayGainPreampDb(snappedHalf)
             },
           )
+
+          val untaggedClamped =
+            dspSettings.replayGainUntaggedPreampDb.coerceIn(
+              DspSettings.MIN_UNTAGGED_PREAMP_DB,
+              DspSettings.MAX_UNTAGGED_PREAMP_DB,
+            )
+          val untaggedNorm =
+            ((untaggedClamped - DspSettings.MIN_UNTAGGED_PREAMP_DB) /
+              (DspSettings.MAX_UNTAGGED_PREAMP_DB - DspSettings.MIN_UNTAGGED_PREAMP_DB)).coerceIn(0f, 1f)
+          SettingsSliderRow(
+            title = "Untagged Track Preamp",
+            valueLabel = String.format(Locale.US, "%+.1f dB", untaggedClamped),
+            value0To1 = untaggedNorm,
+            trackStyle = SliderTrackStyle.INTENSITY_RAMP,
+            stepCount = 24,
+            hapticOnDetent = true,
+            onDoubleTap = { onSetReplayGainUntaggedPreampDb(DspSettings.DEFAULT_UNTAGGED_PREAMP_DB) },
+            onValueChange = { frac ->
+              val raw = DspSettings.MIN_UNTAGGED_PREAMP_DB + frac * (DspSettings.MAX_UNTAGGED_PREAMP_DB - DspSettings.MIN_UNTAGGED_PREAMP_DB)
+              val snappedHalf = ((raw * 2f).roundToInt() / 2f).coerceIn(DspSettings.MIN_UNTAGGED_PREAMP_DB, DspSettings.MAX_UNTAGGED_PREAMP_DB)
+              onSetReplayGainUntaggedPreampDb(snappedHalf)
+            },
+          )
+
+          SettingsToggleRow(
+            title = "Prevent Clipping",
+            subtitle = "Caps positive ReplayGain boost below peak sample tags.",
+            checked = dspSettings.replayGainPreventClipping,
+            onCheckedChange = onSetReplayGainPreventClipping,
+          )
+
+          if (AudiophileFeatureFlags.ENABLE_EBU_R128_SCANNER) {
+            SettingsToggleRow(
+              title = "Smart Queue Pre-Scan",
+              subtitle = "Automatically analyzes uncached upcoming queue tracks (-18 LUFS) before playback.",
+              checked = dspSettings.smartQueueLoudnessScanEnabled,
+              onCheckedChange = onSetSmartQueueLoudnessScanEnabled,
+            )
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text =
+                    if (loudnessScanProgress.isScanning) {
+                      "SCANNING (${loudnessScanProgress.completedCount}/${loudnessScanProgress.totalCount})"
+                    } else {
+                      "LIBRARY LOUDNESS SCANNER"
+                    },
+                  style = skin.typography.microLabel,
+                  color = skin.chassis.labelText,
+                )
+                Text(
+                  text =
+                    if (loudnessScanProgress.isScanning) {
+                      loudnessScanProgress.currentTrackTitle.ifBlank { "Analyzing..." }
+                    } else {
+                      "${loudnessScanProgress.cachedTrackCount} tracks cached · non-destructive"
+                    },
+                  style = skin.typography.microLabel,
+                  color = skin.vfd.phosphorDim,
+                  maxLines = 1,
+                )
+              }
+              if (loudnessScanProgress.isScanning) {
+                BeveledButton(
+                  label = "CANCEL",
+                  onClick = onCancelLibraryLoudnessScan,
+                  modifier = Modifier.height(26.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                )
+              } else {
+                if (loudnessScanProgress.cachedTrackCount > 0) {
+                  BeveledButton(
+                    label = "CLEAR",
+                    onClick = onClearLoudnessCache,
+                    modifier = Modifier.height(26.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                  )
+                }
+                BeveledButton(
+                  label = "SCAN LIBRARY",
+                  onClick = onStartLibraryLoudnessScan,
+                  modifier = Modifier.height(26.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                )
+              }
+            }
+          }
         }
 
         SettingsDivider()
@@ -319,6 +577,21 @@ fun SettingsScreen(
           onClick = { onNavigate(SettingsRoute.EQ_PRESETS) },
         )
 
+        if (AudiophileFeatureFlags.ENABLE_FLOAT_PIPELINE ||
+          AudiophileFeatureFlags.ENABLE_PARAMETRIC_EQ ||
+          AudiophileFeatureFlags.ENABLE_BS2B_CROSSFEED ||
+          AudiophileFeatureFlags.ENABLE_USB_BIT_PERFECT ||
+          AudiophileFeatureFlags.ENABLE_SOFT_KNEE_LIMITER
+        ) {
+          SettingsDivider()
+          SettingsNavRow(
+            title = "Audiophile & DSP",
+            valueSummary = audiophileSummaryParts.joinToString(" · "),
+            badgeText = if (usbDacRouteStatus.isBitPerfectActive) "BIT-PERFECT" else null,
+            onClick = { onNavigate(SettingsRoute.AUDIOPHILE_DSP) },
+          )
+        }
+
         SettingsDivider()
         SettingsSegmentedRow(
           title = "Startup Volume",
@@ -332,8 +605,12 @@ fun SettingsScreen(
         )
       }
 
-      SettingsSectionHeader(title = "DATA & ABOUT")
-      SettingsCardWell {
+      SettingsAccordionCard(
+        title = "DATA & ABOUT",
+        summary = "Winamp Migration · Backup · GPL-3.0",
+        isExpanded = expandedAccordion == SettingsAccordion.DATA_ABOUT,
+        onToggle = { toggleAccordion(SettingsAccordion.DATA_ABOUT) },
+      ) {
         SettingsNavRow(
           title = "Winamp Migration & Backup",
           valueSummary = "Import or export .ini, .q1, .q2 · Reset defaults",
@@ -347,5 +624,62 @@ fun SettingsScreen(
         )
       }
     }
+  }
+}
+
+@Composable
+private fun SettingsConditionalSlot(
+  visible: Boolean,
+  content: @Composable () -> Unit,
+) {
+  val motionLab = LocalMotionLab.current
+  when {
+    motionLab.reducedMotion -> {
+      AnimatedVisibility(
+        visible = visible,
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          content()
+        }
+      }
+    }
+
+    motionLab.spatialNavEnabled -> {
+      AnimatedVisibility(
+        visible = visible,
+        enter =
+          expandVertically(
+            animationSpec =
+              spring(
+                dampingRatio = 0.95f,
+                stiffness = 1000f,
+                visibilityThreshold = IntSize.VisibilityThreshold,
+              ),
+          ) + fadeIn(tween(110)),
+        exit =
+          shrinkVertically(
+            animationSpec =
+              spring(
+                dampingRatio = 0.95f,
+                stiffness = 1000f,
+                visibilityThreshold = IntSize.VisibilityThreshold,
+              ),
+          ) + fadeOut(tween(90)),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          content()
+        }
+      }
+    }
+
+    visible -> content()
   }
 }

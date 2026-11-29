@@ -23,6 +23,7 @@ class CrossfadeControllerTest {
     var volume = 0f
     var pauseAtEnd = false
     var preparedTrack: AudioTrack? = null
+    var preparedTargetIndex: Int = -1
     var isPlaying = false
     var stoppedAndClearedCount = 0
     val recordedVolumes = mutableListOf<Float>()
@@ -40,8 +41,10 @@ class CrossfadeControllerTest {
       track: AudioTrack,
       startPositionMs: Long,
       playWhenReady: Boolean,
+      targetIndex: Int,
     ) {
       preparedTrack = track
+      preparedTargetIndex = targetIndex
       isPlaying = playWhenReady
     }
 
@@ -301,5 +304,75 @@ class CrossfadeControllerTest {
       )
     assertEquals(1, repeatOne?.index)
     assertEquals("b", repeatOne?.track?.id)
+  }
+
+  @Test
+  fun startCrossfade_invokesStartedCallbackBeforePrepareTrack_andPassesExactTargetIndex() = runTest {
+    val events = mutableListOf<String>()
+    val deck0 = FakeCrossfadeDeck(0)
+    val t0 = track("dup", 10_000L)
+    val t1 = track("other", 10_000L)
+    val t2 = track("dup", 10_000L)
+
+    val deck1 =
+      object : CrossfadeDeck {
+        override val deckId: Int = 1
+        var preparedIdx = -1
+
+        override fun setPlayerVolume(volume0To1: Float) = Unit
+        override fun setPauseAtEndOfMediaItems(pause: Boolean) = Unit
+        override fun prepareTrack(
+          track: AudioTrack,
+          startPositionMs: Long,
+          playWhenReady: Boolean,
+          targetIndex: Int,
+        ) {
+          preparedIdx = targetIndex
+          events.add("prepareTrack:$targetIndex")
+        }
+
+        override fun play() = Unit
+        override fun pause() = Unit
+        override fun stopAndClear() = Unit
+      }
+
+    val controller =
+      CrossfadeController(
+        initialActiveDeck = deck0,
+        initialStandbyDeck = deck1,
+        scope = this,
+        rampStepIntervalMs = 100L,
+        listener =
+          object : CrossfadeController.Listener {
+            override fun onCrossfadeStarted(
+              incomingDeckId: Int,
+              fromTrack: AudioTrack,
+              toTrack: AudioTrack,
+              toIndex: Int,
+            ) {
+              events.add("onCrossfadeStarted:$toIndex")
+            }
+
+            override fun onCrossfadeCompleted(
+              newActiveDeckId: Int,
+              newStandbyDeckId: Int,
+              newTrack: AudioTrack,
+              newIndex: Int,
+            ) = Unit
+          },
+      )
+    controller.updateSettings(DspSettings(crossfadeSeconds = 4))
+
+    controller.onProgress(
+      isPlaying = true,
+      positionMs = 6_500L,
+      durationMs = 10_000L,
+      currentTrack = t1,
+      nextCandidate = CrossfadeController.NextTrackCandidate(index = 2, track = t2),
+    )
+
+    assertEquals(listOf("onCrossfadeStarted:2", "prepareTrack:2"), events)
+    assertEquals(2, deck1.preparedIdx)
+    advanceUntilIdle()
   }
 }

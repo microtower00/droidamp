@@ -460,11 +460,17 @@ class FakeAudioEngineController(
     synchronized(stateLock) {
       _playbackState.update { state ->
         if (state.queue.size <= 1) return@update state
-        val currentId = state.currentTrack?.id
-        val shuffled = state.queue.shuffled(random)
-        unshuffledQueue = shuffled
-        val newIdx = shuffled.indexOfFirst { it.id == currentId }.let { if (it >= 0) it else 0 }
-        state.copy(queue = shuffled, currentIndex = newIdx)
+        if (state.currentIndex in state.queue.indices) {
+          val current = state.queue[state.currentIndex]
+          val rest = state.queue.filterIndexed { idx, _ -> idx != state.currentIndex }.shuffled(random)
+          val shuffled = listOf(current) + rest
+          unshuffledQueue = shuffled
+          state.copy(queue = shuffled, currentIndex = 0)
+        } else {
+          val shuffled = state.queue.shuffled(random)
+          unshuffledQueue = shuffled
+          state.copy(queue = shuffled, currentIndex = 0)
+        }
       }
     }
   }
@@ -661,7 +667,8 @@ class FakeAudioEngineController(
         val next =
           when (state.visualizerMode) {
             VisualizerMode.SPECTRUM -> VisualizerMode.OSCILLOSCOPE
-            VisualizerMode.OSCILLOSCOPE -> VisualizerMode.OFF
+            VisualizerMode.OSCILLOSCOPE -> VisualizerMode.VU_TRUE_PEAK
+            VisualizerMode.VU_TRUE_PEAK -> VisualizerMode.OFF
             VisualizerMode.OFF -> VisualizerMode.SPECTRUM
           }
         state.copy(visualizerMode = next)

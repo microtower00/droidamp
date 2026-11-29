@@ -20,6 +20,7 @@ import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.PlaylistSortOrder
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.ReplayGainMode
+import com.droidamp.player.domain.model.TimeDisplayMode
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.VisualizerMode
 import com.droidamp.player.domain.model.WinampEqSpec
@@ -82,6 +83,9 @@ class Media3AudioEngineControllerTest {
     var seekToCount = 0
     var handleAudioBecomingNoisyEnabled = true
     var lastLowLatencyAudioBuffer: Boolean? = null
+    var lastVisualizerConfig: Pair<VisualizerMode, Boolean>? = null
+    var readVisualizerFrameCount = 0
+    var crossfadeTickCount = 0
 
     override fun setListener(listener: AudioEngineGateway.Listener?) {
       this.gatewayListener = listener
@@ -171,8 +175,18 @@ class Media3AudioEngineControllerTest {
       dspChain.setReplayGainMetadata(metadata)
     }
 
-    override fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame =
-      dspChain.readVisualizerFrame(isPlaying)
+    override fun readVisualizerFrame(isPlaying: Boolean): VisualizerFrame {
+      readVisualizerFrameCount++
+      return dspChain.readVisualizerFrame(isPlaying)
+    }
+
+    override fun applyVisualizerConfig(
+      mode: VisualizerMode,
+      capturePcm: Boolean,
+    ) {
+      lastVisualizerConfig = mode to capturePcm
+      dspChain.setVisualizerConfig(mode, capturePcm)
+    }
 
     override fun resetVisualizer() {
       dspChain.resetVisualizer()
@@ -189,7 +203,7 @@ class Media3AudioEngineControllerTest {
       currentTrack: AudioTrack?,
       nextCandidate: CrossfadeController.NextTrackCandidate?,
     ) {
-      // No-op in gateway unit tests unless overridden
+      crossfadeTickCount++
     }
 
     override fun cancelCrossfade() {
@@ -477,9 +491,11 @@ class Media3AudioEngineControllerTest {
     assertEquals("b", controller.playbackState.value.currentTrack?.id)
     assertEquals(1, controller.playbackState.value.currentIndex)
 
-    // Randomize preserves current track identity
+    // Randomize keeps current track anchored at index 0 and preserves identity
     controller.randomizeQueue()
     assertEquals("b", controller.playbackState.value.currentTrack?.id)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+    assertEquals("b", controller.playbackState.value.queue.first().id)
 
     // Clear stops and empties queue
     controller.clearQueue()
@@ -528,9 +544,9 @@ class Media3AudioEngineControllerTest {
     )
     assertEquals(0.251188f, chain.replayGainProcessor.currentEffectiveGain(), 0.01f)
 
-    // Transition to t1 cleanly resets ReplayGain to unity (1.0f) so t0's gain never leaks
+    // Transition to untagged t1 clears t0's -12 dB gain and applies default -4.0 dB untagged preamp (~0.631)
     controller.next()
-    assertEquals(1.0f, chain.replayGainProcessor.currentEffectiveGain(), 0.001f)
+    assertEquals(0.630957f, chain.replayGainProcessor.currentEffectiveGain(), 0.001f)
 
     // Live decoded Format updates current track telemetry
     gateway.gatewayListener?.onAudioFormatUpdated(
@@ -587,13 +603,15 @@ class Media3AudioEngineControllerTest {
     advanceUntilIdle()
     assertEquals(VisualizerFrame.SILENT, controller.visualizerFrame.value)
 
-    // Cycling VisualizerMode to OFF clears visualizer immediately
+    // Cycling VisualizerMode reaches VU_TRUE_PEAK then OFF and clears visualizer immediately
     controller.play()
     advanceTimeBy(32L)
     runCurrent()
     controller.cycleVisualizerMode() // SPECTRUM -> OSCILLOSCOPE
     assertEquals(VisualizerMode.OSCILLOSCOPE, controller.playbackState.value.visualizerMode)
-    controller.cycleVisualizerMode() // OSCILLOSCOPE -> OFF
+    controller.cycleVisualizerMode() // OSCILLOSCOPE -> VU_TRUE_PEAK
+    assertEquals(VisualizerMode.VU_TRUE_PEAK, controller.playbackState.value.visualizerMode)
+    controller.cycleVisualizerMode() // VU_TRUE_PEAK -> OFF
     assertEquals(VisualizerMode.OFF, controller.playbackState.value.visualizerMode)
     assertEquals(VisualizerFrame.SILENT, controller.visualizerFrame.value)
 
@@ -959,6 +977,20 @@ class Media3AudioEngineControllerTest {
     assertEquals(0, controller.playbackState.value.currentIndex)
     assertEquals(activeTrackId, controller.playbackState.value.currentTrack?.id)
     assertEquals(10, controller.playbackState.value.queue.size)
+    assertEquals(activeTrackId, controller.playbackState.value.queue.first().id)
+
+    // 6. Switching OFF, selecting a middle ordered track (index 5 = t5), and toggling shuffle ON
+    //    pins t5 at index 0 (#1) while shuffling tracks 1..9 underneath
+    controller.toggleShuffle()
+    controller.playTrackAt(5)
+    assertEquals("t5", controller.playbackState.value.currentTrack?.id)
+    assertEquals(5, controller.playbackState.value.currentIndex)
+    controller.toggleShuffle()
+    assertTrue(controller.playbackState.value.shuffle)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+    assertEquals("t5", controller.playbackState.value.currentTrack?.id)
+    assertEquals("t5", controller.playbackState.value.queue.first().id)
+    assertEquals(tracks.map { it.id }.toSet() + setOf("t8", "t9"), controller.playbackState.value.queue.map { it.id }.toSet())
 
     controller.close()
   }
@@ -1019,5 +1051,174 @@ class Media3AudioEngineControllerTest {
     assertEquals(3, controller.playbackState.value.currentIndex)
 
     controller.close()
+  }
+
+  @Test
+  fun duplicateTrackIds_preserveExactInstanceIndexAcrossSortReverseRemoveShuffleAndCrossfade() = runTest {
+    val store = createPreferencesStore(File(tempFolder.root, "dup_ids.preferences_pb"), backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, this, random = kotlin.random.Random(7))
+    advanceUntilIdle()
+
+    val a0 = track("dupA", title = "Alpha", fileName = "01_a.mp3")
+    val b1 = track("uniqueB", title = "Bravo", fileName = "02_b.mp3")
+    val a2 = track("dupA", title = "Alpha", fileName = "01_a.mp3")
+    val c3 = track("uniqueC", title = "Charlie", fileName = "03_c.mp3")
+    controller.replaceQueue(listOf(c3, a0, b1, a2), startIndex = 3, autoPlay = true) // playing second dupA at index 3
+    assertEquals(3, controller.playbackState.value.currentIndex)
+
+    // Reverse: [a2(0), b1(1), a0(2), c3(3)] -> playing instance must now be at index 0, NOT index 2!
+    controller.reverseQueue()
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Sort by TITLE: [a2(0), a0(1), b1(2), c3(3)] -> playing instance remains at index 0
+    controller.sortQueue(PlaylistSortOrder.TITLE)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Remove the OTHER duplicate at index 1 -> playing instance at index 0 remains playing
+    controller.removeIndices(setOf(1))
+    assertEquals(listOf("dupA", "uniqueB", "uniqueC"), controller.playbackState.value.queue.map { it.id })
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Now test removing the playing duplicate itself when a second copy remains in the queue
+    val dupQueue = listOf(a0, b1, a2)
+    controller.replaceQueue(dupQueue, startIndex = 0, autoPlay = true) // playing index 0
+    controller.removeIndices(setOf(0)) // removes playing instance 0 -> must advance to index 0 (b1), NOT jump to dup at index 1
+    assertEquals("uniqueB", controller.playbackState.value.currentTrack?.id)
+    assertEquals(0, controller.playbackState.value.currentIndex)
+
+    // Test shuffle ON/OFF preserving exact second occurrence of duplicate ID
+    controller.replaceQueue(listOf(a0, b1, a2, c3), startIndex = 2, autoPlay = true) // playing second dupA (index 2)
+    controller.toggleShuffle()
+    assertEquals(0, controller.playbackState.value.currentIndex)
+    controller.toggleShuffle()
+    assertEquals(2, controller.playbackState.value.currentIndex)
+
+    // Crossfade transition restart keeps polling alive
+    controller.setDspSettings(DspSettings(crossfadeSeconds = 4))
+    gateway.gatewayListener?.onCrossfadeTrackAdvanced(3, c3)
+    assertEquals(3, controller.playbackState.value.currentIndex)
+    assertEquals(PlaybackStatus.PLAYING, controller.playbackState.value.status)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun setUiVisibility_backgroundedOrDeckHidden_parksPollingJobsAndPushesCaptureConfig() = runTest {
+    val store = createPreferencesStore(File(tempFolder.root, "vis_gate.preferences_pb"), backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, this)
+    controller.awaitInitialHydration()
+
+    val tracks = listOf(track("v1", durationMs = 180_000L))
+    controller.replaceQueue(tracks, startIndex = 0, autoPlay = true)
+    advanceTimeBy(40L)
+    runCurrent()
+    assertEquals(VisualizerMode.SPECTRUM to true, gateway.lastVisualizerConfig)
+    val pollsBeforeHide = gateway.readVisualizerFrameCount
+    assertTrue(pollsBeforeHide > 0)
+
+    // Expanding queue sheet hides deck while keeping app foregrounded -> parks visualizer polling
+    controller.setUiVisibility(isAppForeground = true, isDeckVisible = false)
+    assertEquals(VisualizerMode.SPECTRUM to false, gateway.lastVisualizerConfig)
+    assertEquals(VisualizerFrame.SILENT, controller.visualizerFrame.value)
+    val pollsAfterDeckHide = gateway.readVisualizerFrameCount
+    advanceTimeBy(200L)
+    runCurrent()
+    assertEquals(pollsAfterDeckHide, gateway.readVisualizerFrameCount)
+
+    // App backgrounded with crossfade disabled -> parks positionJob too (advanceUntilIdle terminates!)
+    gateway.positionMs = 45_000L
+    controller.setUiVisibility(isAppForeground = false, isDeckVisible = false)
+    advanceUntilIdle()
+    // positionMs was NOT polled while backgrounded without crossfade
+    assertTrue(controller.playbackState.value.positionMs < 45_000L)
+
+    // Returning to foreground immediately refreshes positionMs from gateway and resumes polling
+    controller.setUiVisibility(isAppForeground = true, isDeckVisible = true)
+    assertEquals(45_000L, controller.playbackState.value.positionMs)
+    assertEquals(VisualizerMode.SPECTRUM to true, gateway.lastVisualizerConfig)
+    advanceTimeBy(32L)
+    runCurrent()
+    assertTrue(gateway.readVisualizerFrameCount > pollsAfterDeckHide)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun setUiVisibility_backgroundedWithCrossfade_throttlesFarFromWindowAndWakesInWindow() = runTest {
+    val store = createPreferencesStore(File(tempFolder.root, "vis_xfade.preferences_pb"), backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, this)
+    controller.awaitInitialHydration()
+
+    controller.setDspSettings(DspSettings(crossfadeSeconds = 4))
+    val tracks = listOf(track("x1", durationMs = 120_000L), track("x2", durationMs = 120_000L))
+    controller.replaceQueue(tracks, startIndex = 0, autoPlay = true)
+    gateway.positionMs = 10_000L
+
+    // Background far from crossfade trigger window (110s remaining vs 5.5s trigger window):
+    // ticks at 0ms then sleeps up to 1,500ms instead of waking at 100ms (<= 2 ticks in 1,000ms).
+    controller.setUiVisibility(isAppForeground = false, isDeckVisible = false)
+    gateway.crossfadeTickCount = 0
+    advanceTimeBy(1_000L)
+    runCurrent()
+    assertTrue("Expected throttled background ticks <= 2, got ${gateway.crossfadeTickCount}", gateway.crossfadeTickCount <= 2)
+    // Background polling does not churn foreground UI positionMs flow
+    assertNotEquals(10_000L, controller.playbackState.value.positionMs)
+
+    // Returning to foreground snaps position and resumes 100ms cadence immediately
+    gateway.positionMs = 117_000L
+    controller.setUiVisibility(isAppForeground = true, isDeckVisible = true)
+    assertEquals(117_000L, controller.playbackState.value.positionMs)
+    val ticksBeforeResume = gateway.crossfadeTickCount
+    advanceTimeBy(350L)
+    runCurrent()
+    assertTrue(gateway.crossfadeTickCount >= ticksBeforeResume + 3)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun serviceSnapshotRecovery_hydratesVisualizerAndTimeDisplayModeAndPushesConfig() = runTest {
+    val storeFile = File(tempFolder.root, "vis_recover.preferences_pb")
+    val seedScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    val seedStore = createPreferencesStore(storeFile, seedScope)
+    seedStore.saveVisualizerMode(VisualizerMode.VU_TRUE_PEAK)
+    seedStore.saveTimeDisplayMode(TimeDisplayMode.REMAINING)
+    seedScope.coroutineContext.job.cancelAndJoin()
+
+    val store = createPreferencesStore(storeFile, backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, backgroundScope)
+    val tracks = listOf(track("rec-1", durationMs = 180_000L))
+
+    // Simulate service snapshot arriving before DataStore finishes initial hydration
+    gateway.gatewayListener?.onServiceSnapshotRecovered(
+      ServiceRuntimeSnapshot(
+        status = PlaybackStatus.PLAYING,
+        queue = tracks,
+        currentIndex = 0,
+        positionMs = 12_000L,
+        volume = 180,
+        balance = 0,
+        shuffle = false,
+        repeatMode = RepeatMode.ALL,
+        equalizer = EqualizerState(),
+        dspSettings = DspSettings(),
+      ),
+    )
+    controller.awaitInitialHydration()
+    runCurrent()
+
+    assertEquals(VisualizerMode.VU_TRUE_PEAK, controller.playbackState.value.visualizerMode)
+    assertEquals(TimeDisplayMode.REMAINING, controller.playbackState.value.timeDisplayMode)
+    assertEquals(VisualizerMode.VU_TRUE_PEAK to true, gateway.lastVisualizerConfig)
+
+    controller.close()
+    runCurrent()
   }
 }

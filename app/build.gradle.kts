@@ -111,3 +111,12 @@ dependencies {
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 }
+
+tasks.withType<Test>().configureEach {
+  providers.systemProperty("droidamp.benchmark").orNull?.let {
+    systemProperty("droidamp.benchmark", it)
+  }
+  providers.systemProperty("droidamp.benchmark.out").orNull?.let {
+    systemProperty("droidamp.benchmark.out", it)
+  }
+}

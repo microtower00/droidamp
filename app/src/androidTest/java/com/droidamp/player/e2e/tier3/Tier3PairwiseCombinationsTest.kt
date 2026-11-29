@@ -1629,11 +1629,15 @@ class Tier3PairwiseCombinationsTest {
       assertTrue(driver.engine.playbackState.value.equalizer.bandsDb[0] < 0f)
       assertTrue(driver.engine.playbackState.value.equalizer.bandsDb[9] > 0f)
 
-      // Cycle visualizer modes SPECTRUM -> OSCILLOSCOPE -> OFF
+      // Cycle visualizer modes SPECTRUM -> OSCILLOSCOPE -> VU_TRUE_PEAK -> OFF
       DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.SPECTRUM.name).assertIsDisplayed()
       driver.cycleVisualizerMode()
       assertEquals(VisualizerMode.OSCILLOSCOPE, driver.engine.playbackState.value.visualizerMode)
       DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.OSCILLOSCOPE.name).assertIsDisplayed()
+
+      driver.cycleVisualizerMode()
+      assertEquals(VisualizerMode.VU_TRUE_PEAK, driver.engine.playbackState.value.visualizerMode)
+      DroidAmpSelectors.visualizerWithMode(composeRule, VisualizerMode.VU_TRUE_PEAK.name).assertIsDisplayed()
 
       driver.cycleVisualizerMode()
       assertEquals(VisualizerMode.OFF, driver.engine.playbackState.value.visualizerMode)

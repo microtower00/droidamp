@@ -1,16 +1,9 @@
 package com.droidamp.player.ui.sheet
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,23 +18,34 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.domain.model.AudioTrack
@@ -56,10 +60,23 @@ import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.storage.QueueTapAction
 import com.droidamp.player.ui.components.BeveledLedToggleButton
 import com.droidamp.player.ui.components.ChassisTitleBar
+import com.droidamp.player.ui.components.DroidAmpMotion
 import com.droidamp.player.ui.components.HardwarePanel
+import com.droidamp.player.ui.components.LocalMotionLab
+import com.droidamp.player.ui.components.ObserveRecomposition
 import com.droidamp.player.ui.components.SettingsGearButton
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sign
+
+private class RootPanBridge {
+  var nestedActive: Boolean = false
+  var handedOffToRoot: Boolean = false
+  var nestedDragAccumY: Float = 0f
+}
 
 /**
  * Unified, always-live Queue & Library deck docked below the Equalizer (ADR-023):
@@ -74,6 +91,7 @@ fun UnifiedQueueLibraryPanel(
   sheetMode: SheetMode,
   hasLinkedRoots: Boolean,
   playbackState: PlaybackState,
+  positionMsProvider: () -> Long = { playbackState.positionMs },
   selectedPlaylistIndices: Set<Int>,
   showJumpFilter: Boolean,
   jumpFilterQuery: String,
@@ -88,9 +106,10 @@ fun UnifiedQueueLibraryPanel(
   queueFeedbackPulseCount: Int,
   onToggleExpand: () -> Unit,
   onDragDelta: (Float) -> Unit,
-  onDragFinished: (Float) -> Unit,
+  onDragFinished: (totalDragY: Float, velocityY: Float) -> Unit,
   canPullDownToCollapse: () -> Boolean,
   isMidPan: () -> Boolean,
+  panProgressProvider: () -> Float = { if (isExpanded) 1f else 0f },
   onSelectMusicFolder: () -> Unit,
   onSwitchSheetMode: (SheetMode) -> Unit,
   onPlaylistTrackClick: (Int) -> Unit,
@@ -145,8 +164,41 @@ fun UnifiedQueueLibraryPanel(
   onOpenSettings: () -> Unit = {},
   settingsContent: @Composable () -> Unit = {},
 ) {
+  ObserveRecomposition("sheet_panel")
   val skin = LocalDroidAmpSkin.current
+  val motionLab = LocalMotionLab.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val scope = rememberCoroutineScope()
+  val settingsSlideProgress = remember { Animatable(if (isSettingsOpen) 1f else 0f) }
+  var renderSettingsLayer by remember { mutableStateOf(isSettingsOpen) }
+
+  LaunchedEffect(isSettingsOpen, motionLab.reducedMotion) {
+    if (isSettingsOpen) {
+      renderSettingsLayer = true
+      if (motionLab.reducedMotion) {
+        settingsSlideProgress.snapTo(1f)
+      } else {
+        settingsSlideProgress.animateTo(1f, DroidAmpMotion.SettingsOpenFloatSpec)
+      }
+    } else {
+      if (motionLab.reducedMotion) {
+        settingsSlideProgress.snapTo(0f)
+      } else {
+        settingsSlideProgress.animateTo(0f, DroidAmpMotion.SettingsCloseFloatSpec)
+      }
+      renderSettingsLayer = false
+    }
+  }
+
+  var shuffleScrollEpoch by remember { mutableIntStateOf(0) }
+  var lastObservedShuffle by remember { mutableStateOf(playbackState.shuffle) }
+  LaunchedEffect(playbackState.shuffle) {
+    if (playbackState.shuffle != lastObservedShuffle) {
+      lastObservedShuffle = playbackState.shuffle
+      shuffleScrollEpoch++
+    }
+  }
+
   val pagerState =
     rememberPagerState(
       initialPage = if (sheetMode == SheetMode.PLAYLIST) 0 else 1,
@@ -166,7 +218,11 @@ fun UnifiedQueueLibraryPanel(
   LaunchedEffect(sheetMode) {
     val targetPage = if (sheetMode == SheetMode.PLAYLIST) 0 else 1
     if (pagerState.currentPage != targetPage) {
-      pagerState.animateScrollToPage(targetPage)
+      if (isSettingsOpen || renderSettingsLayer) {
+        pagerState.scrollToPage(targetPage)
+      } else {
+        pagerState.animateScrollToPage(targetPage)
+      }
     }
   }
 
@@ -201,20 +257,21 @@ fun UnifiedQueueLibraryPanel(
   val latestIsMidPan by rememberUpdatedState(isMidPan)
   val latestIsExpanded by rememberUpdatedState(isExpanded)
 
-  // Effortless expand-on-drag-up + pull-down at scroll-top + mid-pan direction-reversal lock
+  // Effortless expand-on-drag-up + pull-down at scroll-top + stationary root-space handoff
+  val panBridge = remember { RootPanBridge() }
+  var panelCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
   val pullDownNestedScroll =
     remember {
-      var dragAccum = 0f
-      var activeNestedPan = false
       object : NestedScrollConnection {
         override fun onPreScroll(
           available: Offset,
           source: NestedScrollSource,
         ): Offset {
+          if (panBridge.handedOffToRoot) return Offset.Zero
           if (source == NestedScrollSource.UserInput && available.y != 0f) {
             if (latestIsMidPan() || (!latestIsExpanded && available.y < 0f)) {
-              activeNestedPan = true
-              dragAccum += available.y
+              panBridge.nestedActive = true
+              panBridge.nestedDragAccumY += available.y
               latestOnDragDelta(available.y)
               return Offset(0f, available.y)
             }
@@ -227,12 +284,13 @@ fun UnifiedQueueLibraryPanel(
           available: Offset,
           source: NestedScrollSource,
         ): Offset {
+          if (panBridge.handedOffToRoot) return Offset.Zero
           if (source == NestedScrollSource.UserInput) {
             if ((available.y > 0f && latestCanPullDownToCollapse()) ||
               (available.y < 0f && !latestIsExpanded)
             ) {
-              activeNestedPan = true
-              dragAccum += available.y
+              panBridge.nestedActive = true
+              panBridge.nestedDragAccumY += available.y
               latestOnDragDelta(available.y)
               return Offset(0f, available.y)
             }
@@ -244,18 +302,73 @@ fun UnifiedQueueLibraryPanel(
           consumed: Velocity,
           available: Velocity,
         ): Velocity {
-          if (activeNestedPan) {
-            val total = dragAccum
-            dragAccum = 0f
-            activeNestedPan = false
-            latestOnDragFinished(total)
+          if (panBridge.nestedActive && !panBridge.handedOffToRoot) {
+            val total = panBridge.nestedDragAccumY
+            panBridge.nestedDragAccumY = 0f
+            panBridge.nestedActive = false
+            latestOnDragFinished(total, available.y)
           }
           return Velocity.Zero
         }
       }
     }
 
-  HardwarePanel(modifier = modifier.fillMaxSize().nestedScroll(pullDownNestedScroll)) {
+  HardwarePanel(
+    modifier =
+      modifier
+        .fillMaxSize()
+        .onGloballyPositioned { panelCoords = it }
+        .pointerInput(Unit) {
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            panBridge.nestedActive = false
+            panBridge.handedOffToRoot = false
+            panBridge.nestedDragAccumY = 0f
+            val c = panelCoords
+            val downRoot = c?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+            var prevRootY = downRoot.y
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPosition(down.uptimeMillis, Offset.Zero)
+
+            while (true) {
+              val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+              val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+              val curCoords = panelCoords
+              val curRoot =
+                curCoords?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
+
+              if (!change.pressed) {
+                if (panBridge.handedOffToRoot || panBridge.nestedActive) {
+                  if (panBridge.handedOffToRoot) {
+                    change.consume()
+                  }
+                  val total = panBridge.nestedDragAccumY
+                  panBridge.handedOffToRoot = false
+                  panBridge.nestedActive = false
+                  panBridge.nestedDragAccumY = 0f
+                  latestOnDragFinished(total, velocityTracker.calculateVelocity().y)
+                }
+                break
+              }
+
+              val stepDy = curRoot.y - prevRootY
+              prevRootY = curRoot.y
+              velocityTracker.addPosition(change.uptimeMillis, Offset(0f, curRoot.y - downRoot.y))
+
+              if (panBridge.nestedActive && !panBridge.handedOffToRoot) {
+                panBridge.handedOffToRoot = true
+                panBridge.nestedActive = false
+              }
+              if (panBridge.handedOffToRoot) {
+                panBridge.nestedDragAccumY += stepDy
+                change.consume()
+                latestOnDragDelta(stepDy)
+              }
+            }
+          }
+        }
+        .nestedScroll(pullDownNestedScroll),
+  ) {
     Column(modifier = Modifier.fillMaxSize()) {
       // Draggable & tappable stereo-tower handle titlebar (never unmounted during drag!)
       val arrow = if (isExpanded) "▼" else "▲"
@@ -278,18 +391,15 @@ fun UnifiedQueueLibraryPanel(
         customSprite = drawerHeaderSprite.takeIf { skin.sprites.hasCompletePanelHeaders },
         modifier =
           Modifier
-            .pointerInput(Unit) {
-              var totalDrag = 0f
-              detectVerticalDragGestures(
-                onDragStart = { totalDrag = 0f },
-                onDragEnd = { latestOnDragFinished(totalDrag) },
-                onDragCancel = { latestOnDragFinished(totalDrag) },
-              ) { _, dragAmount ->
-                totalDrag += dragAmount
-                latestOnDragDelta(dragAmount)
-              }
-            }
-            .clickable(onClick = onToggleExpand),
+            .stereoTowerRootVerticalDrag(
+              pass = PointerEventPass.Initial,
+              onDragDelta = latestOnDragDelta,
+              onDragFinished = latestOnDragFinished,
+            )
+            .clickable {
+              droidHaptics.performSwitchClick()
+              onToggleExpand()
+            },
       )
 
       Column(
@@ -297,34 +407,37 @@ fun UnifiedQueueLibraryPanel(
           Modifier
             .weight(1f)
             .fillMaxWidth()
-            .padding(skin.metrics.panelPadding),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .padding(
+              start = skin.metrics.panelPadding,
+              end = skin.metrics.panelPadding,
+              top = skin.metrics.panelPadding,
+            ),
       ) {
         Box(
           modifier =
             Modifier
               .weight(1f)
               .fillMaxWidth()
-              .pointerInput(Unit) {
-                var totalDrag = 0f
-                detectVerticalDragGestures(
-                  onDragStart = { totalDrag = 0f },
-                  onDragEnd = { latestOnDragFinished(totalDrag) },
-                  onDragCancel = { latestOnDragFinished(totalDrag) },
-                ) { _, dragAmount ->
-                  totalDrag += dragAmount
-                  latestOnDragDelta(dragAmount)
-                }
-              },
+              .clipToBounds()
+              .stereoTowerRootVerticalDrag(
+                enabled = !isSettingsOpen && !renderSettingsLayer,
+                pass = PointerEventPass.Main,
+                onDragDelta = latestOnDragDelta,
+                onDragFinished = latestOnDragFinished,
+              ),
         ) {
           // Always-live, always-scrollable HorizontalPager: Page 0 = QUEUE, Page 1 = LIBRARY
           HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !isSettingsOpen,
+            userScrollEnabled = !isSettingsOpen && !renderSettingsLayer,
             flingBehavior = PagerDefaults.flingBehavior(state = pagerState, snapPositionalThreshold = 0.22f),
             modifier =
               Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                  val p = settingsSlideProgress.value
+                  translationX = if (p > 0.0001f) -size.width * p else 0f
+                }
                 .then(if (isSettingsOpen) Modifier.semantics { hideFromAccessibility() } else Modifier),
           ) { page ->
             when (page) {
@@ -344,6 +457,7 @@ fun UnifiedQueueLibraryPanel(
                     activeMicroMenu = activeMicroMenu,
                     showClearQueueConfirm = showClearQueueConfirm,
                     showBottomActionBar = isExpanded,
+                    bottomActionBarProgressProvider = panProgressProvider,
                     onTrackClick = onPlaylistTrackClick,
                     onTrackDoubleClick = onPlaylistTrackDoubleClick,
                     onMoveTrackUp = onMoveTrackUp,
@@ -365,6 +479,8 @@ fun UnifiedQueueLibraryPanel(
                     onLoadPlaylist = onLoadPlaylist,
                     queueTapAction = queueTapAction,
                     hapticFeedbackEnabled = hapticFeedbackEnabled,
+                    isShuffleEnabled = playbackState.shuffle,
+                    shuffleScrollEpoch = shuffleScrollEpoch,
                     onMoveTrack = onMoveTrack,
                     onMoveTracksStep = onMoveTracksStep,
                   )
@@ -406,97 +522,245 @@ fun UnifiedQueueLibraryPanel(
             }
           }
 
-          androidx.compose.animation.AnimatedVisibility(
-            visible = isSettingsOpen,
-            enter =
-              slideInHorizontally(
-                initialOffsetX = { it },
-                animationSpec = tween(durationMillis = 200),
-              ) + fadeIn(animationSpec = tween(durationMillis = 160)),
-            exit =
-              slideOutHorizontally(
-                targetOffsetX = { it },
-                animationSpec = tween(durationMillis = 180),
-              ) + fadeOut(animationSpec = tween(durationMillis = 140)),
-          ) {
+          if (renderSettingsLayer) {
             Box(
               modifier =
                 Modifier
                   .fillMaxSize()
+                  .graphicsLayer {
+                    translationX = size.width * (1f - settingsSlideProgress.value)
+                  }
                   .background(skin.chassis.panelSurface),
             ) {
               settingsContent()
             }
           }
-        }
-
-        // Bottom Thumb-Zone Primary Tabs: ALWAYS visible & reachable (ADR-019 / ADR-023 / ADR-029)
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          val queueLabel =
-            if (queueTabFlashing) {
-              "QUEUE (${playbackState.queue.size}) +"
-            } else {
-              "QUEUE (${playbackState.queue.size})"
-            }
-          BeveledLedToggleButton(
-            label = queueLabel,
-            checked = (!isSettingsOpen && activePagerTab == 0) || queueTabFlashing,
-            onClick = {
-              onSwitchSheetMode(SheetMode.PLAYLIST)
-              scope.launch { pagerState.animateScrollToPage(0) }
-            },
-            spriteOff = skin.sprites.mobileTabQueueOff,
-            spriteOn = skin.sprites.mobileTabQueueOn,
-            modifier = Modifier.weight(1f).height(30.dp),
-          )
-          BeveledLedToggleButton(
-            label = "LIBRARY",
-            checked = !isSettingsOpen && activePagerTab == 1,
-            onClick = {
-              onSwitchSheetMode(SheetMode.LIBRARY)
-              scope.launch { pagerState.animateScrollToPage(1) }
-            },
-            spriteOff = skin.sprites.mobileTabLibraryOff,
-            spriteOn = skin.sprites.mobileTabLibraryOn,
-            modifier = Modifier.weight(1f).height(30.dp),
-          )
-          SettingsGearButton(
-            onClick = onOpenSettings,
-            highlighted = isSettingsOpen,
-            glyphSize = 14.dp,
-            modifier = Modifier.size(30.dp),
-          )
-        }
-
-        // Compact Micro-Transport Bar: always visible when expanded (including Settings) since Main Deck has panned out of view
-        AnimatedVisibility(
-          visible = isExpanded,
-          enter = expandVertically(),
-          exit = shrinkVertically(),
-        ) {
-          PlaylistMicroTransportBar(
-            playbackState = playbackState,
-            onPrev = onPrev,
-            onPlay = onPlay,
-            onPause = onPause,
-            onStop = onStop,
-            onNext = onNext,
-          )
+        // Close Box(weight(1f)) inside panel body Column
         }
       }
 
-      // Mandatory safe clearance above Android's navigation gesture bar + non-interactive chassis lip
-      Spacer(
+      // Bottom Thumb-Zone Primary Tabs + Micro-Transport Bar + Lip: draggable 1:1 to pan stereo tower
+      Column(
         modifier =
           Modifier
             .fillMaxWidth()
-            .background(skin.chassis.bottomLip)
-            .navigationBarsPadding()
-            .height(skin.metrics.chassisBottomLipHeight),
-      )
+            .stereoTowerRootVerticalDrag(
+              pass = PointerEventPass.Initial,
+              onDragDelta = latestOnDragDelta,
+              onDragFinished = latestOnDragFinished,
+            ),
+      ) {
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(
+                start = skin.metrics.panelPadding,
+                end = skin.metrics.panelPadding,
+                bottom = skin.metrics.panelPadding,
+              ),
+        ) {
+          Spacer(Modifier.height(5.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            val queueLabel =
+              if (queueTabFlashing) {
+                "QUEUE (${playbackState.queue.size}) +"
+              } else {
+                "QUEUE (${playbackState.queue.size})"
+              }
+            BeveledLedToggleButton(
+              label = queueLabel,
+              checked = (!isSettingsOpen && activePagerTab == 0) || queueTabFlashing,
+              onClick = {
+                val wasInSettings = isSettingsOpen || renderSettingsLayer
+                onSwitchSheetMode(SheetMode.PLAYLIST)
+                scope.launch {
+                  if (wasInSettings) pagerState.scrollToPage(0) else pagerState.animateScrollToPage(0)
+                }
+              },
+              spriteOff = skin.sprites.mobileTabQueueOff,
+              spriteOn = skin.sprites.mobileTabQueueOn,
+              enablePressHaptic = true,
+              modifier = Modifier.weight(1f).height(30.dp),
+            )
+            BeveledLedToggleButton(
+              label = "LIBRARY",
+              checked = !isSettingsOpen && activePagerTab == 1,
+              onClick = {
+                val wasInSettings = isSettingsOpen || renderSettingsLayer
+                onSwitchSheetMode(SheetMode.LIBRARY)
+                scope.launch {
+                  if (wasInSettings) pagerState.scrollToPage(1) else pagerState.animateScrollToPage(1)
+                }
+              },
+              spriteOff = skin.sprites.mobileTabLibraryOff,
+              spriteOn = skin.sprites.mobileTabLibraryOn,
+              enablePressHaptic = true,
+              modifier = Modifier.weight(1f).height(30.dp),
+            )
+            SettingsGearButton(
+              onClick = onOpenSettings,
+              highlighted = isSettingsOpen,
+              glyphSize = 14.dp,
+              enablePressHaptic = true,
+              modifier = Modifier.size(30.dp),
+            )
+          }
+
+          // Compact Micro-Transport Bar: smoothly couples height (including top 5.dp gap) to pan progress
+          CollapsiblePanSlot(
+            isTargetExpanded = isExpanded,
+            progressProvider = panProgressProvider,
+            topGap = 5.dp,
+          ) {
+            PlaylistMicroTransportBar(
+              playbackState = playbackState,
+              positionMsProvider = positionMsProvider,
+              onPrev = onPrev,
+              onPlay = onPlay,
+              onPause = onPause,
+              onStop = onStop,
+              onNext = onNext,
+            )
+          }
+        }
+
+        // Mandatory safe clearance above Android's navigation gesture bar + non-interactive chassis lip
+        Spacer(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .background(skin.chassis.bottomLip)
+              .navigationBarsPadding()
+              .height(skin.metrics.chassisBottomLipHeight),
+        )
+      }
     }
   }
 }
+
+@Composable
+internal fun CollapsiblePanSlot(
+  isTargetExpanded: Boolean,
+  progressProvider: () -> Float,
+  modifier: Modifier = Modifier,
+  topGap: Dp = 5.dp,
+  content: @Composable () -> Unit,
+) {
+  val isVisible by remember(progressProvider) {
+    derivedStateOf { progressProvider() > 0.001f }
+  }
+  if (!isTargetExpanded && !isVisible) return
+
+  Box(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .clipToBounds()
+        .graphicsLayer {
+          val p = progressProvider().coerceIn(0f, 1f)
+          alpha = ((p - 0.12f) / 0.88f).coerceIn(0f, 1f)
+        }
+        .layout { measurable, constraints ->
+          val p = progressProvider().coerceIn(0f, 1f)
+          val gapPx = topGap.roundToPx()
+          val placeable = measurable.measure(constraints.copy(minHeight = 0))
+          val fullH = placeable.height + gapPx
+          val currentH = (fullH * p).roundToInt().coerceAtLeast(0)
+          layout(placeable.width, currentH) {
+            if (currentH > 0) {
+              placeable.placeRelative(0, currentH - placeable.height)
+            }
+          }
+        },
+  ) {
+    content()
+  }
+}
+
+private fun Modifier.stereoTowerRootVerticalDrag(
+  enabled: Boolean = true,
+  pass: PointerEventPass = PointerEventPass.Main,
+  onDragDelta: (Float) -> Unit,
+  onDragFinished: (totalDragY: Float, velocityY: Float) -> Unit,
+): Modifier =
+  composed {
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragFinished by rememberUpdatedState(onDragFinished)
+    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    this
+      .onGloballyPositioned { coords = it }
+      .pointerInput(pass) {
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
+          if (!latestEnabled || (pass == PointerEventPass.Main && down.isConsumed)) {
+            return@awaitEachGesture
+          }
+          val c = coords
+          val downRoot = c?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+          var prevRootY = downRoot.y
+          var totalDragY = 0f
+          var isDragging = false
+          val slopPx = viewConfiguration.touchSlop
+          val velocityTracker = VelocityTracker()
+          velocityTracker.addPosition(down.uptimeMillis, Offset.Zero)
+
+          while (true) {
+            val event = awaitPointerEvent(pass = pass)
+            if (!latestEnabled) {
+              if (isDragging) {
+                latestOnDragFinished(totalDragY, velocityTracker.calculateVelocity().y)
+              }
+              break
+            }
+            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+            if (change.isConsumed) {
+              if (isDragging) {
+                latestOnDragFinished(totalDragY, velocityTracker.calculateVelocity().y)
+              }
+              break
+            }
+            if (!change.pressed) {
+              if (isDragging) {
+                change.consume()
+                latestOnDragFinished(totalDragY, velocityTracker.calculateVelocity().y)
+              }
+              break
+            }
+            val curCoords = coords
+            val curRoot =
+              curCoords?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
+            val totalDx = curRoot.x - downRoot.x
+            val totalDy = curRoot.y - downRoot.y
+            if (!isDragging) {
+              if (pass == PointerEventPass.Initial && abs(totalDx) > slopPx && abs(totalDx) > abs(totalDy)) {
+                break
+              }
+              if (abs(totalDy) >= slopPx && abs(totalDy) > abs(totalDx) * 1.2f) {
+                isDragging = true
+                prevRootY = curRoot.y
+                velocityTracker.addPosition(change.uptimeMillis, Offset(0f, totalDy))
+                change.consume()
+                val overSlopDy = totalDy - sign(totalDy) * slopPx
+                if (abs(overSlopDy) > 0.1f) {
+                  totalDragY += overSlopDy
+                  latestOnDragDelta(overSlopDy)
+                }
+              }
+            } else {
+              val stepDy = curRoot.y - prevRootY
+              prevRootY = curRoot.y
+              totalDragY += stepDy
+              velocityTracker.addPosition(change.uptimeMillis, Offset(0f, totalDy))
+              change.consume()
+              latestOnDragDelta(stepDy)
+            }
+          }
+        }
+      }
+  }

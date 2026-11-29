@@ -70,6 +70,7 @@ interface MediaStoreGateway {
 
 class AndroidMediaStoreGateway(
   context: Context,
+  private val decoderCapabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
 ) : MediaStoreGateway {
   private val appContext = context.applicationContext
   private val resolver = appContext.contentResolver
@@ -142,8 +143,14 @@ class AndroidMediaStoreGateway(
               ?: continue
           val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
           if (StorageSupportedFormats.isPlaylistFile(displayName)) continue
+          val ext = StorageSupportedFormats.fileExtensionLower(displayName)
+          if (ext in StorageSupportedFormats.SUPPORTED_AUDIO_EXTENSIONS &&
+            !decoderCapabilityChecker.isExtensionSupported(ext)
+          ) {
+            continue
+          }
           val isMusic = if (isMusicCol >= 0) cursor.getInt(isMusicCol) != 0 else false
-          if (!isMusic && !StorageSupportedFormats.isAudioFile(displayName, mimeType)) continue
+          if (!isMusic && !StorageSupportedFormats.isAudioFile(displayName, mimeType, decoderCapabilityChecker)) continue
 
           val rawRelativePath =
             if (relPathCol >= 0) cursor.getString(relPathCol).orEmpty() else ""
@@ -380,6 +387,7 @@ class MediaStoreMusicSourceRepository(
   private val metadataExtractor: AudioMetadataExtractor,
   private val playlistCodec: PlaylistFileCodec = WinampPlaylistCodec(),
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val decoderCapabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
 ) : MusicSourceRepository {
 
   private data class NormalizedRecord(
@@ -699,39 +707,65 @@ class MediaStoreMusicSourceRepository(
       )
   }
 
+  private class TreeBuildNode(
+    val node: VirtualFolderNode,
+  ) {
+    var children: HashMap<String, TreeBuildNode>? = null
+  }
+
   private fun buildVirtualTree(): VirtualFolderTree {
-    val rawRecords = gateway.queryAudioTracks()
+    val rawRecords =
+      gateway.queryAudioTracks().filter { record ->
+        val ext = StorageSupportedFormats.fileExtensionLower(record.displayName)
+        ext !in StorageSupportedFormats.SUPPORTED_AUDIO_EXTENSIONS ||
+          decoderCapabilityChecker.isExtensionSupported(ext)
+      }
     val nodes = LinkedHashMap<String, VirtualFolderNode>()
-    nodes[""] = VirtualFolderNode(key = "", name = ROOT_DISPLAY_SEGMENT, segments = emptyList())
+    val rootNode = VirtualFolderNode(key = "", name = ROOT_DISPLAY_SEGMENT, segments = emptyList())
+    nodes[""] = rootNode
+    val rootBuildNode = TreeBuildNode(rootNode)
 
     val normalizedRecords = ArrayList<NormalizedRecord>(rawRecords.size)
     for (record in rawRecords) {
       val segments = deriveFolderSegments(record)
-      val key = segments.joinToString("/")
-      val nr = NormalizedRecord(record = record, folderSegments = segments, folderKey = key)
-      normalizedRecords.add(nr)
-
-      var parentKey = ""
+      var currentBuild = rootBuildNode
       for (i in segments.indices) {
-        val prefixSegments = segments.subList(0, i + 1)
-        val currentKey = prefixSegments.joinToString("/")
-        val node =
-          nodes.getOrPut(currentKey) {
-            VirtualFolderNode(
-              key = currentKey,
-              name = segments[i],
-              segments = prefixSegments.toList(),
-            )
+        val seg = segments[i]
+        val existingChild = currentBuild.children?.get(seg)
+        if (existingChild != null) {
+          currentBuild = existingChild
+        } else {
+          val parentKey = currentBuild.node.key
+          val currentKey = if (parentKey.isEmpty()) seg else "$parentKey/$seg"
+          val prefixCopy = ArrayList<String>(i + 1)
+          for (j in 0..i) {
+            prefixCopy.add(segments[j])
           }
-        nodes[parentKey]?.childKeys?.add(currentKey)
-        parentKey = currentKey
-        if (i == segments.lastIndex) {
-          node.directRecords.add(nr)
+          val childNode =
+            nodes.getOrPut(currentKey) {
+              VirtualFolderNode(
+                key = currentKey,
+                name = seg,
+                segments = prefixCopy,
+              )
+            }
+          currentBuild.node.childKeys.add(currentKey)
+          val childMap =
+            currentBuild.children
+              ?: HashMap<String, TreeBuildNode>().also { currentBuild.children = it }
+          val nextBuild = TreeBuildNode(childNode)
+          childMap[seg] = nextBuild
+          currentBuild = nextBuild
         }
       }
-      if (segments.isEmpty()) {
-        nodes[""]?.directRecords?.add(nr)
-      }
+      val nr =
+        NormalizedRecord(
+          record = record,
+          folderSegments = segments,
+          folderKey = currentBuild.node.key,
+        )
+      normalizedRecords.add(nr)
+      currentBuild.node.directRecords.add(nr)
     }
 
     return VirtualFolderTree(
@@ -789,25 +823,46 @@ class MediaStoreMusicSourceRepository(
       }
     if (rawEntries.isEmpty() || tracks.isEmpty()) return emptyList()
 
-    val byUri = LinkedHashMap<String, AudioTrack>(tracks.size)
-    val byNormalizedDataPath = LinkedHashMap<String, AudioTrack>(tracks.size)
-    val byNormalizedRelPath = LinkedHashMap<String, AudioTrack>(tracks.size)
+    val hashCap = (tracks.size * 4) / 3 + 1
+    val byUri = HashMap<String, AudioTrack>(hashCap)
+    val byNormalizedDataPath = HashMap<String, AudioTrack>(hashCap)
+    val byNormalizedRelPath = HashMap<String, AudioTrack>(hashCap)
+    val byExactRelSegmentsFirst = HashMap<String, AudioTrack>(hashCap)
+    val byFileNameLower = HashMap<String, MutableList<Pair<NormalizedRecord, AudioTrack>>>(hashCap)
+    val keySb = StringBuilder(128)
 
-    for ((nr, track) in tracks) {
+    for (pair in tracks) {
+      val nr = pair.first
+      val track = pair.second
       byUri[track.uriString] = track
       if (nr.record.dataPath.isNotBlank()) {
         byNormalizedDataPath[normalizePathKey(nr.record.dataPath)] = track
       }
-      val relFull =
-        if (nr.folderSegments.isEmpty()) {
-          nr.record.displayName
-        } else {
-          (nr.folderSegments + nr.record.displayName).joinToString("/")
+
+      keySb.setLength(0)
+      for (seg in nr.folderSegments) {
+        keySb.append(seg).append('/')
+      }
+      keySb.append(nr.record.displayName)
+      byNormalizedRelPath[normalizePathKey(keySb.toString())] = track
+
+      val exactKey = buildTrackExactRelKey(nr, keySb)
+      byExactRelSegmentsFirst.putIfAbsent(exactKey, track)
+
+      if (nr.folderSegments.isNotEmpty()) {
+        val fileNameLower = nr.record.displayName.lowercase(Locale.ROOT)
+        var bucket = byFileNameLower[fileNameLower]
+        if (bucket == null) {
+          bucket = ArrayList(2)
+          byFileNameLower[fileNameLower] = bucket
         }
-      byNormalizedRelPath[normalizePathKey(relFull)] = track
+        bucket.add(pair)
+      }
     }
 
     val playlistFolder = normalizeStoragePrefix(playlistFile.folderPath)
+    val playlistFolderSegments =
+      if (playlistFolder.isEmpty()) emptyList() else splitCleanSegments(playlistFolder)
     val resolved = ArrayList<AudioTrack>(rawEntries.size)
     for (rawEntry in rawEntries) {
       val resolvedPath = playlistCodec.resolveEntryPath(rawEntry, playlistFile.folderPath)
@@ -831,7 +886,7 @@ class MediaStoreMusicSourceRepository(
         continue
       }
 
-      if (URI_SCHEME_REGEX.matches(effectivePath)) continue
+      if (hasUriScheme(effectivePath)) continue
 
       val strippedResolved = normalizeStoragePrefix(effectivePath)
       byNormalizedRelPath[normalizePathKey(strippedResolved)]?.let {
@@ -843,50 +898,46 @@ class MediaStoreMusicSourceRepository(
       if (entrySegments.isEmpty()) continue
 
       // Check relative to playlist folder if playlist lives inside storage
-      val playlistRelSegments =
-        if (!rawEntry.trim().startsWith('/') &&
-          !WINDOWS_DRIVE_ABS_REGEX.matches(rawEntry.trim().replace('\\', '/')) &&
-          !URI_SCHEME_REGEX.matches(rawEntry.trim()) &&
-          playlistFolder.isNotEmpty()
-        ) {
-          collapseSegments(splitCleanSegments(playlistFolder) + splitCleanSegments(rawEntry))
-        } else {
-          emptyList()
-        }
-
-      val exactPlaylistMatch =
+      val trimmedRaw = rawEntry.trim()
+      if (playlistFolderSegments.isNotEmpty() &&
+        !trimmedRaw.startsWith('/') &&
+        !isWindowsDriveAbs(trimmedRaw) &&
+        !hasUriScheme(trimmedRaw)
+      ) {
+        val playlistRelSegments = collapseSegments(playlistFolderSegments, splitCleanSegments(rawEntry))
         if (playlistRelSegments.isNotEmpty()) {
-          tracks.firstOrNull { (nr, _) ->
-            segmentsEqualIgnoreCase(nr.folderSegments + nr.record.displayName, playlistRelSegments)
+          val playlistMatch = byExactRelSegmentsFirst[buildSegmentsExactRelKey(playlistRelSegments, keySb)]
+          if (playlistMatch != null) {
+            resolved.add(playlistMatch)
+            continue
           }
-        } else {
-          null
         }
-      if (exactPlaylistMatch != null) {
-        resolved.add(exactPlaylistMatch.second)
-        continue
       }
 
-      val exactEntryMatch =
-        tracks.firstOrNull { (nr, _) ->
-          segmentsEqualIgnoreCase(nr.folderSegments + nr.record.displayName, entrySegments)
-        }
+      val exactEntryMatch = byExactRelSegmentsFirst[buildSegmentsExactRelKey(entrySegments, keySb)]
       if (exactEntryMatch != null) {
-        resolved.add(exactEntryMatch.second)
+        resolved.add(exactEntryMatch)
         continue
       }
 
-      val bestSuffixMatch =
-        tracks
-          .filter { (nr, _) ->
-            val trackRelSegments = nr.folderSegments + nr.record.displayName
-            trackRelSegments.size >= 2 &&
-              segmentsEndWithIgnoreCase(entrySegments, trackRelSegments)
-          }.maxByOrNull { (nr, _) ->
-            nr.folderSegments.size + 1
+      if (entrySegments.size >= 2) {
+        val candidates = byFileNameLower[entrySegments.last().lowercase(Locale.ROOT)]
+        if (candidates != null) {
+          var bestTrack: AudioTrack? = null
+          var bestLen = 0
+          for (i in candidates.indices) {
+            val pair = candidates[i]
+            val candNr = pair.first
+            val candLen = candNr.folderSegments.size + 1
+            if (candLen > bestLen && candLen <= entrySegments.size && trackRelMatchesEntrySuffix(entrySegments, candNr)) {
+              bestLen = candLen
+              bestTrack = pair.second
+            }
           }
-      if (bestSuffixMatch != null) {
-        resolved.add(bestSuffixMatch.second)
+          if (bestTrack != null) {
+            resolved.add(bestTrack)
+          }
+        }
       }
     }
     return resolved
@@ -915,58 +966,150 @@ class MediaStoreMusicSourceRepository(
   }
 
   private fun normalizeStoragePrefix(rawPath: String): String {
-    var path = rawPath.trim().replace('\\', '/').trim('/')
+    var path = rawPath.trim()
+    if ('\\' in path) path = path.replace('\\', '/')
+    path = path.trim('/')
     if (path.isEmpty()) return ""
-    if (WINDOWS_DRIVE_ABS_REGEX.matches(path)) {
+    if (isWindowsDriveAbs(path)) {
       path = path.substring(3).trimStart('/')
     }
-    val lower = path.lowercase(Locale.ROOT)
-    val prefixMatch = KNOWN_STORAGE_PREFIX_REGEX.matchAt(lower, 0)
-    if (prefixMatch != null) {
-      path = path.substring(prefixMatch.range.last + 1).trimStart('/')
+    if (path.isEmpty()) return ""
+    val c0 = path[0]
+    if (c0 == 's' || c0 == 'S' || c0 == 'm' || c0 == 'M') {
+      val lower = path.lowercase(Locale.ROOT)
+      val prefixMatch = KNOWN_STORAGE_PREFIX_REGEX.matchAt(lower, 0)
+      if (prefixMatch != null) {
+        path = path.substring(prefixMatch.range.last + 1).trimStart('/')
+      }
     }
     return path
   }
 
-  private fun splitCleanSegments(path: String): List<String> =
-    path.replace('\\', '/').split('/').map { it.trim() }.filter { it.isNotEmpty() }
+  private fun splitCleanSegments(path: String): List<String> {
+    val len = path.length
+    if (len == 0) return emptyList()
+    val result = ArrayList<String>(4)
+    var segStart = 0
+    var i = 0
+    while (i <= len) {
+      if (i == len || path[i] == '/' || path[i] == '\\') {
+        var s = segStart
+        var e = i
+        while (s < e && path[s].isWhitespace()) s++
+        while (e > s && path[e - 1].isWhitespace()) e--
+        if (e > s) {
+          result.add(path.substring(s, e))
+        }
+        segStart = i + 1
+      }
+      i++
+    }
+    return result
+  }
 
-  private fun collapseSegments(segments: List<String>): List<String> {
-    val stack = ArrayDeque<String>()
-    for (seg in segments) {
-      when (seg) {
+  private fun collapseSegments(
+    prefix: List<String>,
+    tail: List<String>,
+  ): List<String> {
+    val stack = ArrayList<String>(prefix.size + tail.size)
+    for (i in prefix.indices) {
+      when (val seg = prefix[i]) {
         "", "." -> Unit
-        ".." -> if (stack.isNotEmpty()) stack.removeLast()
-        else -> stack.addLast(seg)
+        ".." -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        else -> stack.add(seg)
       }
     }
-    return stack.toList()
+    for (i in tail.indices) {
+      when (val seg = tail[i]) {
+        "", "." -> Unit
+        ".." -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        else -> stack.add(seg)
+      }
+    }
+    return stack
   }
 
-  private fun normalizePathKey(path: String): String =
-    path.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
+  private fun buildTrackExactRelKey(
+    nr: NormalizedRecord,
+    sb: StringBuilder,
+  ): String {
+    sb.setLength(0)
+    for (i in nr.folderSegments.indices) {
+      appendLowercase(sb, nr.folderSegments[i])
+      sb.append('\u0000')
+    }
+    appendLowercase(sb, nr.record.displayName)
+    return sb.toString()
+  }
 
-  private fun segmentsEqualIgnoreCase(
-    a: List<String>,
-    b: List<String>,
+  private fun buildSegmentsExactRelKey(
+    segments: List<String>,
+    sb: StringBuilder,
+  ): String {
+    sb.setLength(0)
+    for (i in segments.indices) {
+      if (i > 0) sb.append('\u0000')
+      appendLowercase(sb, segments[i])
+    }
+    return sb.toString()
+  }
+
+  private fun appendLowercase(
+    sb: StringBuilder,
+    value: String,
+  ) {
+    for (i in value.indices) {
+      val ch = value[i]
+      when {
+        ch in 'A'..'Z' -> sb.append((ch.code + 32).toChar())
+        ch.code < 128 -> sb.append(ch)
+        else -> {
+          sb.append(value.substring(i).lowercase(Locale.ROOT))
+          return
+        }
+      }
+    }
+  }
+
+  private fun trackRelMatchesEntrySuffix(
+    entrySegments: List<String>,
+    nr: NormalizedRecord,
   ): Boolean {
-    if (a.size != b.size) return false
-    for (i in a.indices) {
-      if (!a[i].equals(b[i], ignoreCase = true)) return false
+    val folderSize = nr.folderSegments.size
+    val totalLen = folderSize + 1
+    if (entrySegments.size < totalLen) return false
+    val offset = entrySegments.size - totalLen
+    for (i in 0 until folderSize) {
+      if (!entrySegments[offset + i].equals(nr.folderSegments[i], ignoreCase = true)) return false
+    }
+    return entrySegments[offset + folderSize].equals(nr.record.displayName, ignoreCase = true)
+  }
+
+  private fun hasUriScheme(value: String): Boolean {
+    val idx = value.indexOf("://")
+    if (idx <= 0) return false
+    val c0 = value[0]
+    if (c0 !in 'a'..'z' && c0 !in 'A'..'Z') return false
+    for (i in 1 until idx) {
+      val c = value[i]
+      if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' && c != '+' && c != '.' && c != '-') {
+        return false
+      }
     }
     return true
   }
 
-  private fun segmentsEndWithIgnoreCase(
-    full: List<String>,
-    suffix: List<String>,
-  ): Boolean {
-    if (suffix.isEmpty() || full.size < suffix.size) return false
-    val offset = full.size - suffix.size
-    for (i in suffix.indices) {
-      if (!full[offset + i].equals(suffix[i], ignoreCase = true)) return false
-    }
-    return true
+  private fun isWindowsDriveAbs(path: String): Boolean =
+    path.length >= 3 &&
+      (path[0] in 'a'..'z' || path[0] in 'A'..'Z') &&
+      path[1] == ':' &&
+      (path[2] == '/' || path[2] == '\\')
+
+  private fun normalizePathKey(path: String): String {
+    val trimmed = path.trim()
+    val slashed = if ('\\' in trimmed) trimmed.replace('\\', '/') else trimmed
+    val noTrailing = slashed.trimEnd('/')
+    return noTrailing.lowercase(Locale.ROOT)
   }
 
   private fun encodeFolderUri(key: String): String =
@@ -1036,7 +1179,5 @@ class MediaStoreMusicSourceRepository(
     private const val PLAYLIST_ID_PREFIX = "ms-pl:"
     private val KNOWN_STORAGE_PREFIX_REGEX =
       Regex("^(?:storage/emulated/\\d+|storage/self/primary|mnt/sdcard|sdcard)(?:/|$)")
-    private val URI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")
-    private val WINDOWS_DRIVE_ABS_REGEX = Regex("^[a-zA-Z]:/.*")
   }
 }

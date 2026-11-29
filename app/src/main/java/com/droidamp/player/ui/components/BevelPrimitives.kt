@@ -1,9 +1,15 @@
 package com.droidamp.player.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,12 +31,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -43,6 +50,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +65,8 @@ import androidx.compose.ui.window.PopupProperties
 import com.droidamp.player.skin.DroidAmpSkin
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.skin.TransportIconType
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 private fun Modifier.skinClippedBackground(
   skin: DroidAmpSkin,
@@ -76,7 +86,7 @@ fun Modifier.raisedBevel(
   thickness: Dp = skin.shapeStyle.bevelThickness,
   pressed: Boolean = false,
 ): Modifier =
-  drawBehind {
+  drawWithCache {
     val px = thickness.toPx()
     val topLeftOuter = if (pressed) skin.bevel.shadowOuter else skin.bevel.highlightOuter
     val topLeftInner = if (pressed) skin.bevel.shadowInner else skin.bevel.highlightInner
@@ -85,70 +95,78 @@ fun Modifier.raisedBevel(
     val radiusPx = skin.shapeStyle.cornerRadius.toPx().coerceAtLeast(0f)
 
     if (radiusPx > 0f) {
-      drawDirectionalRoundedBevel(
-        inset = 0f,
-        strokeWidth = px,
-        cornerRadiusPx = radiusPx,
-        topLeftColor = topLeftOuter,
-        bottomRightColor = bottomRightOuter,
-      )
-      if (skin.shapeStyle.doubleStepBevel && size.width > px * 4f && size.height > px * 4f) {
-        val half = px * 0.6f
+      val cachedHalves = buildDirectionalBevelPaths(size.width, size.height)
+      val outerStroke = Stroke(width = px)
+      val innerStroke = Stroke(width = px * 0.6f)
+      val showInner = skin.shapeStyle.doubleStepBevel && size.width > px * 4f && size.height > px * 4f
+      onDrawBehind {
         drawDirectionalRoundedBevel(
-          inset = px,
-          strokeWidth = half,
-          cornerRadiusPx = (radiusPx - px).coerceAtLeast(0f),
-          topLeftColor = topLeftInner,
-          bottomRightColor = bottomRightInner,
+          cached = cachedHalves,
+          inset = 0f,
+          strokeWidth = px,
+          stroke = outerStroke,
+          cornerRadiusPx = radiusPx,
+          topLeftColor = topLeftOuter,
+          bottomRightColor = bottomRightOuter,
         )
+        if (showInner) {
+          drawDirectionalRoundedBevel(
+            cached = cachedHalves,
+            inset = px,
+            strokeWidth = px * 0.6f,
+            stroke = innerStroke,
+            cornerRadiusPx = (radiusPx - px).coerceAtLeast(0f),
+            topLeftColor = topLeftInner,
+            bottomRightColor = bottomRightInner,
+          )
+        }
       }
-      return@drawBehind
-    }
+    } else {
+      onDrawBehind {
+        drawLine(topLeftOuter, Offset(0f, px * 0.5f), Offset(size.width, px * 0.5f), strokeWidth = px)
+        drawLine(topLeftOuter, Offset(px * 0.5f, 0f), Offset(px * 0.5f, size.height), strokeWidth = px)
+        drawLine(
+          bottomRightOuter,
+          Offset(0f, size.height - px * 0.5f),
+          Offset(size.width, size.height - px * 0.5f),
+          strokeWidth = px,
+        )
+        drawLine(
+          bottomRightOuter,
+          Offset(size.width - px * 0.5f, 0f),
+          Offset(size.width - px * 0.5f, size.height),
+          strokeWidth = px,
+        )
 
-    // Outer 1px crisp pixel bevel
-    drawLine(topLeftOuter, Offset(0f, px * 0.5f), Offset(size.width, px * 0.5f), strokeWidth = px)
-    drawLine(topLeftOuter, Offset(px * 0.5f, 0f), Offset(px * 0.5f, size.height), strokeWidth = px)
-    drawLine(
-      bottomRightOuter,
-      Offset(0f, size.height - px * 0.5f),
-      Offset(size.width, size.height - px * 0.5f),
-      strokeWidth = px,
-    )
-    drawLine(
-      bottomRightOuter,
-      Offset(size.width - px * 0.5f, 0f),
-      Offset(size.width - px * 0.5f, size.height),
-      strokeWidth = px,
-    )
-
-    // Subtle inner bevel step for deeper hardware look (honours skin.shapeStyle.doubleStepBevel)
-    val inset = px
-    if (skin.shapeStyle.doubleStepBevel && size.width > inset * 4f && size.height > inset * 4f) {
-      val half = px * 0.6f
-      drawLine(
-        topLeftInner,
-        Offset(inset, inset + half * 0.5f),
-        Offset(size.width - inset, inset + half * 0.5f),
-        strokeWidth = half,
-      )
-      drawLine(
-        topLeftInner,
-        Offset(inset + half * 0.5f, inset),
-        Offset(inset + half * 0.5f, size.height - inset),
-        strokeWidth = half,
-      )
-      drawLine(
-        bottomRightInner,
-        Offset(inset, size.height - inset - half * 0.5f),
-        Offset(size.width - inset, size.height - inset - half * 0.5f),
-        strokeWidth = half,
-      )
-      drawLine(
-        bottomRightInner,
-        Offset(size.width - inset - half * 0.5f, inset),
-        Offset(size.width - inset - half * 0.5f, size.height - inset),
-        strokeWidth = half,
-      )
+        val inset = px
+        if (skin.shapeStyle.doubleStepBevel && size.width > inset * 4f && size.height > inset * 4f) {
+          val half = px * 0.6f
+          drawLine(
+            topLeftInner,
+            Offset(inset, inset + half * 0.5f),
+            Offset(size.width - inset, inset + half * 0.5f),
+            strokeWidth = half,
+          )
+          drawLine(
+            topLeftInner,
+            Offset(inset + half * 0.5f, inset),
+            Offset(inset + half * 0.5f, size.height - inset),
+            strokeWidth = half,
+          )
+          drawLine(
+            bottomRightInner,
+            Offset(inset, size.height - inset - half * 0.5f),
+            Offset(size.width - inset, size.height - inset - half * 0.5f),
+            strokeWidth = half,
+          )
+          drawLine(
+            bottomRightInner,
+            Offset(size.width - inset - half * 0.5f, inset),
+            Offset(size.width - inset - half * 0.5f, size.height - inset),
+            strokeWidth = half,
+          )
+        }
+      }
     }
   }
 
@@ -156,65 +174,63 @@ fun Modifier.recessedBevel(
   skin: DroidAmpSkin,
   thickness: Dp = skin.shapeStyle.bevelThickness,
 ): Modifier =
-  drawBehind {
+  drawWithCache {
     val px = thickness.toPx()
     val radiusPx = skin.shapeStyle.cornerRadius.toPx().coerceAtLeast(0f)
     if (radiusPx > 0f) {
-      drawDirectionalRoundedBevel(
-        inset = 0f,
-        strokeWidth = px,
-        cornerRadiusPx = radiusPx,
-        topLeftColor = skin.bevel.wellBorderDark,
-        bottomRightColor = skin.bevel.wellBorderLight,
-      )
-      return@drawBehind
+      val cachedHalves = buildDirectionalBevelPaths(size.width, size.height)
+      val stroke = Stroke(width = px)
+      onDrawBehind {
+        drawDirectionalRoundedBevel(
+          cached = cachedHalves,
+          inset = 0f,
+          strokeWidth = px,
+          stroke = stroke,
+          cornerRadiusPx = radiusPx,
+          topLeftColor = skin.bevel.wellBorderDark,
+          bottomRightColor = skin.bevel.wellBorderLight,
+        )
+      }
+    } else {
+      onDrawBehind {
+        drawLine(
+          skin.bevel.wellBorderDark,
+          Offset(0f, px * 0.5f),
+          Offset(size.width, px * 0.5f),
+          strokeWidth = px,
+        )
+        drawLine(
+          skin.bevel.wellBorderDark,
+          Offset(px * 0.5f, 0f),
+          Offset(px * 0.5f, size.height),
+          strokeWidth = px,
+        )
+        drawLine(
+          skin.bevel.wellBorderLight,
+          Offset(0f, size.height - px * 0.5f),
+          Offset(size.width, size.height - px * 0.5f),
+          strokeWidth = px,
+        )
+        drawLine(
+          skin.bevel.wellBorderLight,
+          Offset(size.width - px * 0.5f, 0f),
+          Offset(size.width - px * 0.5f, size.height),
+          strokeWidth = px,
+        )
+      }
     }
-
-    drawLine(
-      skin.bevel.wellBorderDark,
-      Offset(0f, px * 0.5f),
-      Offset(size.width, px * 0.5f),
-      strokeWidth = px,
-    )
-    drawLine(
-      skin.bevel.wellBorderDark,
-      Offset(px * 0.5f, 0f),
-      Offset(px * 0.5f, size.height),
-      strokeWidth = px,
-    )
-    drawLine(
-      skin.bevel.wellBorderLight,
-      Offset(0f, size.height - px * 0.5f),
-      Offset(size.width, size.height - px * 0.5f),
-      strokeWidth = px,
-    )
-    drawLine(
-      skin.bevel.wellBorderLight,
-      Offset(size.width - px * 0.5f, 0f),
-      Offset(size.width - px * 0.5f, size.height),
-      strokeWidth = px,
-    )
   }
 
-private fun DrawScope.drawDirectionalRoundedBevel(
-  inset: Float,
-  strokeWidth: Float,
-  cornerRadiusPx: Float,
-  topLeftColor: Color,
-  bottomRightColor: Color,
-) {
-  val w = size.width
-  val h = size.height
-  val boxW = (w - inset * 2f - strokeWidth).coerceAtLeast(1f)
-  val boxH = (h - inset * 2f - strokeWidth).coerceAtLeast(1f)
-  val topLeftOffset = Offset(inset + strokeWidth * 0.5f, inset + strokeWidth * 0.5f)
-  val boxSize = Size(boxW, boxH)
-  val clampedRadius =
-    (cornerRadiusPx - strokeWidth * 0.5f)
-      .coerceIn(0f, minOf(boxW, boxH) * 0.5f)
-  val cr = CornerRadius(clampedRadius, clampedRadius)
-  val miter = minOf(w, h) * 0.5f
+private class DirectionalBevelPaths(
+  val topLeftHalf: Path,
+  val bottomRightHalf: Path,
+)
 
+private fun buildDirectionalBevelPaths(
+  w: Float,
+  h: Float,
+): DirectionalBevelPaths {
+  val miter = minOf(w, h) * 0.5f
   val topLeftHalf =
     Path().apply {
       moveTo(0f, 0f)
@@ -233,23 +249,45 @@ private fun DrawScope.drawDirectionalRoundedBevel(
       lineTo(w - miter, miter)
       close()
     }
+  return DirectionalBevelPaths(topLeftHalf = topLeftHalf, bottomRightHalf = bottomRightHalf)
+}
 
-  clipPath(topLeftHalf) {
+private fun DrawScope.drawDirectionalRoundedBevel(
+  cached: DirectionalBevelPaths,
+  inset: Float,
+  strokeWidth: Float,
+  stroke: Stroke,
+  cornerRadiusPx: Float,
+  topLeftColor: Color,
+  bottomRightColor: Color,
+) {
+  val w = size.width
+  val h = size.height
+  val boxW = (w - inset * 2f - strokeWidth).coerceAtLeast(1f)
+  val boxH = (h - inset * 2f - strokeWidth).coerceAtLeast(1f)
+  val topLeftOffset = Offset(inset + strokeWidth * 0.5f, inset + strokeWidth * 0.5f)
+  val boxSize = Size(boxW, boxH)
+  val clampedRadius =
+    (cornerRadiusPx - strokeWidth * 0.5f)
+      .coerceIn(0f, minOf(boxW, boxH) * 0.5f)
+  val cr = CornerRadius(clampedRadius, clampedRadius)
+
+  clipPath(cached.topLeftHalf) {
     drawRoundRect(
       color = topLeftColor,
       topLeft = topLeftOffset,
       size = boxSize,
       cornerRadius = cr,
-      style = Stroke(width = strokeWidth),
+      style = stroke,
     )
   }
-  clipPath(bottomRightHalf) {
+  clipPath(cached.bottomRightHalf) {
     drawRoundRect(
       color = bottomRightColor,
       topLeft = topLeftOffset,
       size = boxSize,
       cornerRadius = cr,
-      style = Stroke(width = strokeWidth),
+      style = stroke,
     )
   }
 }
@@ -340,16 +378,19 @@ fun ChassisTitleBar(
     return
   }
 
+  val titleBrush =
+    remember(skin.chassis.titleBarActiveStart, skin.chassis.titleBarActiveEnd) {
+      Brush.horizontalGradient(
+        listOf(skin.chassis.titleBarActiveStart, skin.chassis.titleBarActiveEnd, skin.chassis.titleBarActiveStart),
+      )
+    }
+
   Row(
     modifier =
       modifier
         .fillMaxWidth()
         .height(22.dp)
-        .background(
-          Brush.horizontalGradient(
-            listOf(skin.chassis.titleBarActiveStart, skin.chassis.titleBarActiveEnd, skin.chassis.titleBarActiveStart),
-          ),
-        )
+        .background(titleBrush)
         .padding(horizontal = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -406,6 +447,85 @@ private fun TitleBarStripes(skin: DroidAmpSkin, modifier: Modifier = Modifier) {
   }
 }
 
+/**
+ * Discrete miniature VFD/LED indicator with asymmetric phosphor excitation:
+ * fast `35ms` electrical strike when turned on and `260ms` cooling afterglow when turned off.
+ */
+@Composable
+fun PhosphorLedIndicator(
+  lit: Boolean,
+  modifier: Modifier = Modifier,
+  width: Dp = 6.dp,
+  height: Dp = 9.dp,
+) {
+  val skin = LocalDroidAmpSkin.current
+  val useLedMotion = LocalMotionLab.current.tactileSwitchesEnabled
+  val targetColor = if (lit) skin.vfd.ledOn else skin.vfd.ledOff
+  val ledColor by animateColorAsState(
+    targetValue = targetColor,
+    animationSpec =
+      when {
+        !useLedMotion -> snap()
+        lit -> DroidAmpMotion.LedIgniteSpec
+        else -> DroidAmpMotion.LedAfterglowSpec
+      },
+    label = "phosphorLedGlow",
+  )
+  Box(
+    modifier =
+      modifier
+        .size(width = width, height = height)
+        .drawBehind { drawRect(ledColor) }
+        .recessedBevel(skin, thickness = 1.dp),
+  )
+}
+
+@Composable
+private fun rememberKeyPressTravel(
+  interactionSource: InteractionSource,
+  enablePressHaptic: Boolean,
+  enabled: Boolean = true,
+): () -> Float {
+  val motionLab = LocalMotionLab.current
+  val droidHaptics = rememberDroidAmpHaptics(enabled = motionLab.tactilePressHapticsEnabled)
+  val pressTravel = remember { Animatable(0f) }
+
+  LaunchedEffect(interactionSource, motionLab.tactileSwitchesEnabled, enablePressHaptic, enabled) {
+    coroutineScope {
+      interactionSource.interactions.collect { interaction ->
+        when (interaction) {
+          is PressInteraction.Press -> {
+            if (enabled && enablePressHaptic) {
+              droidHaptics.performSwitchClick()
+            }
+            launch {
+              if (motionLab.tactileSwitchesEnabled) {
+                pressTravel.animateTo(1f, tween(durationMillis = 20))
+              } else {
+                pressTravel.snapTo(1f)
+              }
+            }
+          }
+
+          is PressInteraction.Release,
+          is PressInteraction.Cancel,
+          -> {
+            launch {
+              if (motionLab.tactileSwitchesEnabled) {
+                pressTravel.animateTo(0f, DroidAmpMotion.SwitchReturnSpring)
+              } else {
+                pressTravel.snapTo(0f)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { pressTravel.value }
+}
+
 @Composable
 fun BeveledButton(
   label: String,
@@ -416,10 +536,12 @@ fun BeveledButton(
   spriteNormal: ImageBitmap? = null,
   spritePressed: ImageBitmap? = null,
   contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+  enablePressHaptic: Boolean = true,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = enabled)
 
   if (spriteNormal != null) {
     val activeSprite = if (isPressed && spritePressed != null) spritePressed else spriteNormal
@@ -457,7 +579,6 @@ fun BeveledButton(
         .padding(contentPadding),
     contentAlignment = Alignment.Center,
   ) {
-    val shift = if (isPressed) 1.dp else 0.dp
     Text(
       text = label,
       style = skin.typography.buttonLabel,
@@ -469,7 +590,12 @@ fun BeveledButton(
         },
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.offset(x = shift, y = shift),
+      modifier =
+        Modifier.graphicsLayer {
+          val px = 1.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     )
   }
 }
@@ -484,15 +610,19 @@ fun BeveledIconButton(
   highlighted: Boolean = false,
   glyphSize: Dp = 14.dp,
   contentPadding: PaddingValues = PaddingValues(0.dp),
+  enablePressHaptic: Boolean = true,
+  forcePressed: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val effectivelyPressed = isPressed || forcePressed
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = enabled)
   val spriteNormal = skin.sprites.transportNormal[icon]
   val spritePressed = skin.sprites.transportPressed[icon] ?: spriteNormal
 
   if (spriteNormal != null) {
-    val activeSprite = if (isPressed || highlighted) spritePressed else spriteNormal
+    val activeSprite = if (effectivelyPressed || highlighted) spritePressed else spriteNormal
     Box(
       modifier =
         modifier
@@ -516,8 +646,8 @@ fun BeveledIconButton(
   Box(
     modifier =
       modifier
-        .skinClippedBackground(skin, if (isPressed) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
-        .raisedBevel(skin, pressed = isPressed)
+        .skinClippedBackground(skin, if (effectivelyPressed) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
+        .raisedBevel(skin, pressed = effectivelyPressed)
         .semantics { this.contentDescription = contentDescription }
         .clickable(
           enabled = enabled,
@@ -529,7 +659,6 @@ fun BeveledIconButton(
         .padding(contentPadding),
     contentAlignment = Alignment.Center,
   ) {
-    val shift = if (isPressed) 1.dp else 0.dp
     val tint =
       when {
         !enabled -> skin.chassis.labelMuted
@@ -540,7 +669,13 @@ fun BeveledIconButton(
       type = icon,
       tint = tint,
       glyphSize = glyphSize,
-      modifier = Modifier.offset(x = shift, y = shift),
+      modifier =
+        Modifier.graphicsLayer {
+          val travel = if (forcePressed) 1f else keyTravel()
+          val px = 1.dp.toPx() * travel
+          translationX = px
+          translationY = px
+        },
     )
   }
 }
@@ -555,11 +690,13 @@ fun BeveledLedToggleButton(
   spriteOff: ImageBitmap? = null,
   spriteOn: ImageBitmap? = null,
   enabled: Boolean = true,
+  enablePressHaptic: Boolean = true,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = enabled)
 
   val activeSprite = if (checked) (spriteOn ?: spriteOff) else spriteOff
   if (activeSprite != null) {
@@ -594,17 +731,19 @@ fun BeveledLedToggleButton(
           indication = null,
           onClick = onClick,
         )
-        .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = if (compact) 4.dp else 5.dp),
+        .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = if (compact) 4.dp else 5.dp)
+        .graphicsLayer {
+          val px = 0.75.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.Center,
   ) {
-    // Classic miniature phosphor LED indicator
-    Box(
-      modifier =
-        Modifier
-          .size(width = if (compact) 5.dp else 6.dp, height = if (compact) 8.dp else 9.dp)
-          .background(if (checked) skin.vfd.ledOn else skin.vfd.ledOff)
-          .recessedBevel(skin, thickness = 1.dp),
+    PhosphorLedIndicator(
+      lit = checked,
+      width = if (compact) 5.dp else 6.dp,
+      height = if (compact) 8.dp else 9.dp,
     )
     Spacer(Modifier.width(4.dp))
     Text(
@@ -643,6 +782,7 @@ fun RetroMicroMenuPopup(
 ) {
   if (!expanded) return
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val verticalOffsetPx = with(LocalDensity.current) { (-38).dp.roundToPx() }
   Popup(
     alignment = Alignment.BottomCenter,
@@ -687,6 +827,7 @@ fun RetroMicroMenuPopup(
                 .background(skin.vfd.wellBackground)
                 .recessedBevel(skin, thickness = 1.dp)
                 .clickable {
+                  droidHaptics.performSwitchClick()
                   onDismiss()
                   action.onClick()
                 }
@@ -734,10 +875,12 @@ fun SettingsGearButton(
   highlighted: Boolean = false,
   glyphSize: Dp = 13.dp,
   contentDescription: String = "Settings",
+  enablePressHaptic: Boolean = true,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val keyTravel = rememberKeyPressTravel(interactionSource, enablePressHaptic, enabled = true)
   val spriteNormal = skin.sprites.mobileSettingsGearNormal
   val spritePressed = skin.sprites.mobileSettingsGearPressed
 
@@ -779,11 +922,15 @@ fun SettingsGearButton(
         ),
     contentAlignment = Alignment.Center,
   ) {
-    val shift = if (isPressed) 1.dp else 0.dp
     GearHardwareGlyph(
       tint = if (highlighted) skin.bevel.buttonTextActive else skin.bevel.buttonText,
       glyphSize = glyphSize,
-      modifier = Modifier.offset(x = shift, y = shift),
+      modifier =
+        Modifier.graphicsLayer {
+          val px = 1.dp.toPx() * keyTravel()
+          translationX = px
+          translationY = px
+        },
     )
   }
 }

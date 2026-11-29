@@ -3,6 +3,11 @@ package com.droidamp.player
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.droidamp.player.audio.audiophile.AndroidMediaCodecLoudnessScanner
+import com.droidamp.player.audio.audiophile.LoudnessMetadataCache
+import com.droidamp.player.audio.audiophile.LoudnessScanCoordinator
+import com.droidamp.player.audio.audiophile.ParametricEqStore
+import com.droidamp.player.audio.audiophile.PcmTrackLoudnessScanner
 import com.droidamp.player.audio.service.DspPreferencesStore
 import com.droidamp.player.audio.service.Media3AudioEngineController
 import com.droidamp.player.domain.contract.AudioEngineController
@@ -24,9 +29,11 @@ import com.droidamp.player.skin.SkinPreferencesStore
 import com.droidamp.player.skin.SkinRepository
 import com.droidamp.player.skin.StaticSkinRepository
 import com.droidamp.player.storage.AndroidAudioMetadataProbe
+import com.droidamp.player.storage.AndroidMediaCodecDecoderChecker
 import com.droidamp.player.storage.AndroidMediaStoreGateway
 import com.droidamp.player.storage.AppPreferencesRepository
 import com.droidamp.player.storage.AppPreferencesStore
+import com.droidamp.player.storage.AudioDecoderCapabilityChecker
 import com.droidamp.player.storage.AudioMetadataExtractor
 import com.droidamp.player.storage.DataStoreAppPreferencesRepository
 import com.droidamp.player.storage.DocumentFileSafTreeGateway
@@ -68,10 +75,12 @@ class DroidAmpAppContainer private constructor(
   val appPreferencesRepository: AppPreferencesRepository =
     DataStoreAppPreferencesRepository(appPreferencesStore, appScope)
   val libraryMetadataCache: LibraryMetadataCache =
-    LibraryMetadataCache(FileLibraryCacheStorage(File(appContext.filesDir, "library_cache")))
+    LibraryMetadataCache(FileLibraryCacheStorage { File(appContext.filesDir, "library_cache") })
   val metadataExtractor: AudioMetadataExtractor =
     AudioMetadataExtractor(AndroidAudioMetadataProbe(appContext))
   val playlistCodec: PlaylistFileCodec = WinampPlaylistCodec()
+
+  val decoderCapabilityChecker: AudioDecoderCapabilityChecker = AndroidMediaCodecDecoderChecker()
 
   val safRepository: SafMusicSourceRepository =
     SafMusicSourceRepository(
@@ -80,13 +89,15 @@ class DroidAmpAppContainer private constructor(
       metadataExtractor = metadataExtractor,
       playlistCodec = playlistCodec,
       scope = appScope,
+      decoderCapabilityChecker = decoderCapabilityChecker,
     )
 
   val mediaStoreRepository: MediaStoreMusicSourceRepository =
     MediaStoreMusicSourceRepository(
-      gateway = AndroidMediaStoreGateway(appContext),
+      gateway = AndroidMediaStoreGateway(appContext, decoderCapabilityChecker),
       metadataExtractor = metadataExtractor,
       playlistCodec = playlistCodec,
+      decoderCapabilityChecker = decoderCapabilityChecker,
     )
 
   val musicRepository: MusicSourceRepository =
@@ -104,9 +115,24 @@ class DroidAmpAppContainer private constructor(
   val iniCodec: WinampIniCodec = WinampIniParser()
   val userEqPresetStore: UserEqPresetStore =
     UserEqPresetStore(
-      gateway = FileByteStoreGateway(File(appContext.filesDir, "eq")),
+      gateway = FileByteStoreGateway { File(appContext.filesDir, "eq") },
       eqfCodec = eqfCodec,
       q2Codec = q2Codec,
+    )
+  val parametricEqStore: ParametricEqStore =
+    ParametricEqStore(
+      gateway = FileByteStoreGateway { File(appContext.filesDir, "audiophile") },
+    )
+  val loudnessMetadataCache: LoudnessMetadataCache =
+    LoudnessMetadataCache(
+      storage = FileLibraryCacheStorage { File(appContext.filesDir, "library_cache") },
+    )
+  val loudnessScanner: PcmTrackLoudnessScanner = AndroidMediaCodecLoudnessScanner(appContext)
+  val loudnessScanCoordinator: LoudnessScanCoordinator =
+    LoudnessScanCoordinator(
+      scope = appScope,
+      scanner = loudnessScanner,
+      cache = loudnessMetadataCache,
     )
   val autoEqCatalogProvider: AutoEqCatalogProvider =
     AndroidAutoEqCatalogProvider(
@@ -136,6 +162,8 @@ class DroidAmpAppContainer private constructor(
       iniCodec = iniCodec,
       appPreferencesRepository = appPreferencesRepository,
       userEqPresetStore = userEqPresetStore,
+      parametricEqStore = parametricEqStore,
+      loudnessScanCoordinator = loudnessScanCoordinator,
     )
 
   companion object {
@@ -159,6 +187,8 @@ class DroidAmpAppContainer private constructor(
       iniCodec: WinampIniCodec = WinampIniParser(),
       appPreferencesRepository: AppPreferencesRepository = InMemoryAppPreferencesRepository(),
       userEqPresetStore: UserEqPresetStore? = null,
+      parametricEqStore: ParametricEqStore? = null,
+      loudnessScanCoordinator: LoudnessScanCoordinator? = null,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -178,6 +208,8 @@ class DroidAmpAppContainer private constructor(
             iniCodec = iniCodec,
             appPreferencesRepository = appPreferencesRepository,
             userEqPresetStore = userEqPresetStore,
+            parametricEqStore = parametricEqStore,
+            loudnessScanCoordinator = loudnessScanCoordinator,
           ) as T
         }
       }

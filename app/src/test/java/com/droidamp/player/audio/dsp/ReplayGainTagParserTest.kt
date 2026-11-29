@@ -3,10 +3,12 @@ package com.droidamp.player.audio.dsp
 import androidx.annotation.OptIn
 import androidx.media3.common.Metadata
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.MdtaMetadataEntry
 import androidx.media3.extractor.metadata.id3.InternalFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import androidx.media3.extractor.mp3.Mp3InfoReplayGain
+import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -71,6 +73,26 @@ class ReplayGainTagParserTest {
     assertEquals(-3.40f, vorbisParsed.trackGainDb!!, 1e-4f)
     assertEquals(-4.10f, vorbisParsed.albumGainDb!!, 1e-4f)
     assertEquals(0.95f, vorbisParsed.albumPeak!!, 1e-4f)
+  }
+
+  @Test
+  fun parsesMp4MdtaStringEntriesForReplayGainTags() {
+    val mdtaMetadata =
+      Metadata(
+        MdtaMetadataEntry(
+          "com.apple.iTunes:replaygain_track_gain",
+          "-5.75 dB".toByteArray(StandardCharsets.UTF_8),
+          MdtaMetadataEntry.TYPE_INDICATOR_STRING,
+        ),
+        MdtaMetadataEntry(
+          "com.apple.iTunes:replaygain_track_peak",
+          "0.9123".toByteArray(StandardCharsets.UTF_8),
+          MdtaMetadataEntry.TYPE_INDICATOR_STRING,
+        ),
+      )
+    val parsed = ReplayGainTagParser.parseMetadata(mdtaMetadata)
+    assertEquals(-5.75f, parsed.trackGainDb!!, 1e-4f)
+    assertEquals(0.9123f, parsed.trackPeak!!, 1e-4f)
   }
 
   @Test

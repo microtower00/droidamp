@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -33,6 +34,7 @@ fun SevenSegmentClock(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val shownMs =
     when (displayMode) {
       TimeDisplayMode.ELAPSED -> positionMs.coerceAtLeast(0L)
@@ -42,7 +44,18 @@ fun SevenSegmentClock(
   val minutes = (totalSeconds / 60).coerceIn(0, 99)
   val seconds = totalSeconds % 60
   val isRemaining = displayMode == TimeDisplayMode.REMAINING
-  val formatted = "${if (isRemaining) "-" else ""}%02d:%02d".format(minutes, seconds)
+  val formatted =
+    remember(minutes, seconds, isRemaining) {
+      buildString(6) {
+        if (isRemaining) append('-')
+        if (minutes < 10) append('0')
+        append(minutes)
+        append(':')
+        if (seconds < 10) append('0')
+        append(seconds)
+      }
+    }
+  val segmentPath = remember { Path() }
 
   Canvas(
     modifier =
@@ -50,7 +63,10 @@ fun SevenSegmentClock(
         .width(96.dp)
         .height(30.dp)
         .semantics { contentDescription = "Track timer $formatted" }
-        .clickable(role = Role.Button, onClick = onToggleMode),
+        .clickable(role = Role.Button) {
+          droidHaptics.performSwitchClick()
+          onToggleMode()
+        },
   ) {
     val digitSprites = skin.sprites.clockDigits
     if (digitSprites.size >= 10) {
@@ -114,6 +130,7 @@ fun SevenSegmentClock(
     var x = 2f
     // Minus sign slot (lit only in REMAINING mode)
     drawHorizontalSegment(
+      path = segmentPath,
       left = x,
       centerY = padY + digitH * 0.5f,
       length = minusW,
@@ -122,9 +139,9 @@ fun SevenSegmentClock(
     )
     x += minusW + gap * 0.8f
 
-    drawSevenSegmentDigit(minutes / 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
+    drawSevenSegmentDigit(segmentPath, minutes / 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
     x += digitW + gap
-    drawSevenSegmentDigit(minutes % 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
+    drawSevenSegmentDigit(segmentPath, minutes % 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
     x += digitW + gap * 0.6f
 
     // Colon dots
@@ -134,9 +151,9 @@ fun SevenSegmentClock(
     drawCircle(activeColor, radius = dotRadius, center = Offset(colonX, padY + digitH * 0.70f))
     x += colonW + gap * 0.6f
 
-    drawSevenSegmentDigit(seconds / 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
+    drawSevenSegmentDigit(segmentPath, seconds / 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
     x += digitW + gap
-    drawSevenSegmentDigit(seconds % 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
+    drawSevenSegmentDigit(segmentPath, seconds % 10, x, padY, digitW, digitH, stroke, activeColor, unlitColor)
   }
 }
 
@@ -155,6 +172,7 @@ private val DIGIT_MASKS =
   )
 
 private fun DrawScope.drawSevenSegmentDigit(
+  path: Path,
   digit: Int,
   left: Float,
   top: Float,
@@ -169,22 +187,23 @@ private fun DrawScope.drawSevenSegmentDigit(
   val inset = thickness * 0.55f
 
   // a (top)
-  drawHorizontalSegment(left + inset, top + thickness * 0.5f, width - inset * 2f, thickness, if (mask and 0x01 != 0) onColor else offColor)
+  drawHorizontalSegment(path, left + inset, top + thickness * 0.5f, width - inset * 2f, thickness, if (mask and 0x01 != 0) onColor else offColor)
   // b (top-right)
-  drawVerticalSegment(left + width - thickness * 0.5f, top + inset, halfH - inset * 1.4f, thickness, if (mask and 0x02 != 0) onColor else offColor)
+  drawVerticalSegment(path, left + width - thickness * 0.5f, top + inset, halfH - inset * 1.4f, thickness, if (mask and 0x02 != 0) onColor else offColor)
   // c (bottom-right)
-  drawVerticalSegment(left + width - thickness * 0.5f, top + halfH + inset * 0.4f, halfH - inset * 1.4f, thickness, if (mask and 0x04 != 0) onColor else offColor)
+  drawVerticalSegment(path, left + width - thickness * 0.5f, top + halfH + inset * 0.4f, halfH - inset * 1.4f, thickness, if (mask and 0x04 != 0) onColor else offColor)
   // d (bottom)
-  drawHorizontalSegment(left + inset, top + height - thickness * 0.5f, width - inset * 2f, thickness, if (mask and 0x08 != 0) onColor else offColor)
+  drawHorizontalSegment(path, left + inset, top + height - thickness * 0.5f, width - inset * 2f, thickness, if (mask and 0x08 != 0) onColor else offColor)
   // e (bottom-left)
-  drawVerticalSegment(left + thickness * 0.5f, top + halfH + inset * 0.4f, halfH - inset * 1.4f, thickness, if (mask and 0x10 != 0) onColor else offColor)
+  drawVerticalSegment(path, left + thickness * 0.5f, top + halfH + inset * 0.4f, halfH - inset * 1.4f, thickness, if (mask and 0x10 != 0) onColor else offColor)
   // f (top-left)
-  drawVerticalSegment(left + thickness * 0.5f, top + inset, halfH - inset * 1.4f, thickness, if (mask and 0x20 != 0) onColor else offColor)
+  drawVerticalSegment(path, left + thickness * 0.5f, top + inset, halfH - inset * 1.4f, thickness, if (mask and 0x20 != 0) onColor else offColor)
   // g (middle)
-  drawHorizontalSegment(left + inset, top + halfH, width - inset * 2f, thickness, if (mask and 0x40 != 0) onColor else offColor)
+  drawHorizontalSegment(path, left + inset, top + halfH, width - inset * 2f, thickness, if (mask and 0x40 != 0) onColor else offColor)
 }
 
 private fun DrawScope.drawHorizontalSegment(
+  path: Path,
   left: Float,
   centerY: Float,
   length: Float,
@@ -193,20 +212,19 @@ private fun DrawScope.drawHorizontalSegment(
 ) {
   val halfT = thickness * 0.5f
   val tip = halfT * 0.9f
-  val path =
-    Path().apply {
-      moveTo(left, centerY)
-      lineTo(left + tip, centerY - halfT)
-      lineTo(left + length - tip, centerY - halfT)
-      lineTo(left + length, centerY)
-      lineTo(left + length - tip, centerY + halfT)
-      lineTo(left + tip, centerY + halfT)
-      close()
-    }
+  path.rewind()
+  path.moveTo(left, centerY)
+  path.lineTo(left + tip, centerY - halfT)
+  path.lineTo(left + length - tip, centerY - halfT)
+  path.lineTo(left + length, centerY)
+  path.lineTo(left + length - tip, centerY + halfT)
+  path.lineTo(left + tip, centerY + halfT)
+  path.close()
   drawPath(path, color = color)
 }
 
 private fun DrawScope.drawVerticalSegment(
+  path: Path,
   centerX: Float,
   top: Float,
   length: Float,
@@ -215,15 +233,13 @@ private fun DrawScope.drawVerticalSegment(
 ) {
   val halfT = thickness * 0.5f
   val tip = halfT * 0.9f
-  val path =
-    Path().apply {
-      moveTo(centerX, top)
-      lineTo(centerX + halfT, top + tip)
-      lineTo(centerX + halfT, top + length - tip)
-      lineTo(centerX, top + length)
-      lineTo(centerX - halfT, top + length - tip)
-      lineTo(centerX - halfT, top + tip)
-      close()
-    }
+  path.rewind()
+  path.moveTo(centerX, top)
+  path.lineTo(centerX + halfT, top + tip)
+  path.lineTo(centerX + halfT, top + length - tip)
+  path.lineTo(centerX, top + length)
+  path.lineTo(centerX - halfT, top + length - tip)
+  path.lineTo(centerX - halfT, top + tip)
+  path.close()
   drawPath(path, color = color)
 }
