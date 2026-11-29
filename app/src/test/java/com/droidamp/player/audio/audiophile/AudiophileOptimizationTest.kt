@@ -6,6 +6,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.droidamp.player.audio.dsp.VisualizerTapProcessor
 import com.droidamp.player.audio.dsp.WinampTenBandEqProcessor
+import com.droidamp.player.audio.service.DroidAmpDspChain
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.EqualizerState
 import com.droidamp.player.domain.model.ReplayGainMode
@@ -319,5 +320,25 @@ class AudiophileOptimizationTest {
     assertEquals("96", trackWithSr(96_000).sampleRateKhzDisplay)
     assertEquals("176.4", trackWithSr(176_400).sampleRateKhzDisplay)
     assertEquals("--", trackWithSr(0).sampleRateKhzDisplay)
+  }
+
+  @Test
+  fun droidAmpDspChain_oldChainResetDoesNotAffectFreshRebuiltChain() {
+    val oldChain = DroidAmpDspChain()
+    oldChain.visualizerTapProcessor.configure(AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT))
+    oldChain.visualizerTapProcessor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+    val freshChain = DroidAmpDspChain().apply {
+      setVisualizerConfig(VisualizerMode.SPECTRUM, capturePcm = true)
+    }
+    freshChain.visualizerTapProcessor.configure(AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT))
+    freshChain.visualizerTapProcessor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+    // Simulate async oldPlayer.release() resetting old DSP chain
+    oldChain.visualizerTapProcessor.reset()
+
+    freshChain.visualizerTapProcessor.queueInput(stereoSinePcmFloatBuffer(freqHz = 1_000f, amplitude = 0.7f))
+    val frame = freshChain.readVisualizerFrame(isPlaying = true)
+    assertTrue("Fresh rebuilt chain must emit live spectrum bars after old chain reset", frame.spectrumBars.any { it > 0.05f })
   }
 }

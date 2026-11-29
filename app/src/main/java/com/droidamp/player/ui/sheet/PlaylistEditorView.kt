@@ -125,11 +125,51 @@ internal fun stepEphemeralDisplayEntries(
   entries: List<PlaylistDisplayEntry>,
   movingOriginalIndices: Set<Int>,
   stepDir: Int,
+): List<PlaylistDisplayEntry>? =
+  if (movingOriginalIndices.isEmpty()) {
+    null
+  } else {
+    stepEphemeralDisplayEntriesWhere(entries, stepDir) { it.originalIndex in movingOriginalIndices }
+  }
+
+internal fun stepEphemeralDisplayEntriesByKey(
+  entries: List<PlaylistDisplayEntry>,
+  movingRowKeys: Set<String>,
+  stepDir: Int,
+): List<PlaylistDisplayEntry>? =
+  if (movingRowKeys.isEmpty()) {
+    null
+  } else {
+    stepEphemeralDisplayEntriesWhere(entries, stepDir) { it.rowKey in movingRowKeys }
+  }
+
+internal fun computePostDropSettlingRowKeys(
+  entries: List<PlaylistDisplayEntry>,
+  movingRowKeys: Set<String>,
+): Set<String> {
+  if (entries.isEmpty() || movingRowKeys.isEmpty()) return emptySet()
+  val seenCounts = HashMap<String, Int>(entries.size)
+  val settlingKeys = HashSet<String>(movingRowKeys.size)
+  for (entry in entries) {
+    val trackId = entry.track.id
+    val occurrence = seenCounts[trackId] ?: 0
+    seenCounts[trackId] = occurrence + 1
+    if (entry.rowKey in movingRowKeys) {
+      settlingKeys.add("$trackId#$occurrence")
+    }
+  }
+  return settlingKeys
+}
+
+private inline fun stepEphemeralDisplayEntriesWhere(
+  entries: List<PlaylistDisplayEntry>,
+  stepDir: Int,
+  predicate: (PlaylistDisplayEntry) -> Boolean,
 ): List<PlaylistDisplayEntry>? {
-  if (entries.isEmpty() || movingOriginalIndices.isEmpty() || stepDir == 0) return null
-  val positions = ArrayList<Int>(movingOriginalIndices.size)
+  if (entries.isEmpty() || stepDir == 0) return null
+  val positions = ArrayList<Int>(4)
   for (i in entries.indices) {
-    if (entries[i].originalIndex in movingOriginalIndices) {
+    if (predicate(entries[i])) {
       positions.add(i)
     }
   }
@@ -224,7 +264,10 @@ fun PlaylistEditorView(
   var dragCurrentPosIndex by remember { mutableIntStateOf(-1) }
   var dragAnchorOriginalIndex by remember { mutableIntStateOf(-1) }
   var dragMovingOriginals by remember { mutableStateOf<Set<Int>>(emptySet()) }
-  var settlingOriginalIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+  var dragMovingRowKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var settlingPreCommitRowKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var settlingPostCommitRowKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var committedTrackIdOrder by remember { mutableStateOf<List<String>?>(null) }
   var dragViewportY by remember { mutableFloatStateOf(Float.NaN) }
   var wellCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var wellViewportHeightPx by remember { mutableFloatStateOf(0f) }
@@ -232,7 +275,14 @@ fun PlaylistEditorView(
   var lastHandledShuffleEpoch by rememberSaveable { mutableIntStateOf(shuffleScrollEpoch) }
   var randomizeScrollEpoch by remember { mutableIntStateOf(0) }
 
-  val displayEntries = ephemeralEntries ?: filteredEntries
+  val committedMatchesFiltered =
+    committedTrackIdOrder != null &&
+      filteredEntries.size == committedTrackIdOrder!!.size &&
+      filteredEntries.indices.all { i -> filteredEntries[i].track.id == committedTrackIdOrder!![i] }
+  val usingEphemeral =
+    ephemeralEntries != null &&
+      (draggedRowKey != null || (committedTrackIdOrder != null && !committedMatchesFiltered))
+  val displayEntries = if (usingEphemeral) ephemeralEntries!! else filteredEntries
   val latestFilteredEntries by rememberUpdatedState(filteredEntries)
   val latestDisplayEntries by rememberUpdatedState(displayEntries)
   val latestSelectedIndices by rememberUpdatedState(selectedIndices)
@@ -242,12 +292,27 @@ fun PlaylistEditorView(
   val latestOnTrackClick by rememberUpdatedState(onTrackClick)
   val latestUseQueueMotion by rememberUpdatedState(useQueueMotion)
 
-  val activeDraggingOriginals: Set<Int> =
-    if (draggedRowKey != null) dragMovingOriginals else emptySet()
+  val activeDraggingKeys: Set<String> =
+    if (draggedRowKey != null) dragMovingRowKeys else emptySet()
+  val activeSettlingKeys: Set<String> =
+    if (usingEphemeral) settlingPreCommitRowKeys else settlingPostCommitRowKeys
 
-  LaunchedEffect(filteredEntries, draggedRowKey) {
-    if (draggedRowKey == null && ephemeralEntries != null) {
+  LaunchedEffect(filteredEntries, committedMatchesFiltered) {
+    if (draggedRowKey == null && ephemeralEntries != null &&
+      (committedTrackIdOrder == null || committedMatchesFiltered)
+    ) {
       ephemeralEntries = null
+      committedTrackIdOrder = null
+    }
+  }
+
+  LaunchedEffect(committedTrackIdOrder) {
+    if (committedTrackIdOrder != null) {
+      delay(250L)
+      if (draggedRowKey == null) {
+        ephemeralEntries = null
+        committedTrackIdOrder = null
+      }
     }
   }
 
@@ -255,16 +320,23 @@ fun PlaylistEditorView(
     val baseList = latestFilteredEntries
     val startPos = baseList.indexOfFirst { it.rowKey == entry.rowKey }
     if (startPos >= 0) {
-      settlingOriginalIndices = emptySet()
+      settlingPreCommitRowKeys = emptySet()
+      settlingPostCommitRowKeys = emptySet()
       scope.launch { settleOffsetAnim.snapTo(0f) }
       val anchorOrig = entry.originalIndex
       val currentSel = latestSelectedIndices
-      val movingSet = if (anchorOrig in currentSel) currentSel else setOf(anchorOrig)
+      val movingOrigSet = if (anchorOrig in currentSel) currentSel else setOf(anchorOrig)
+      val movingKeySet =
+        baseList.mapNotNull { item ->
+          if (item.originalIndex in movingOrigSet) item.rowKey else null
+        }.toSet()
       ephemeralEntries = baseList
+      committedTrackIdOrder = null
       dragStartPosIndex = startPos
       dragCurrentPosIndex = startPos
       dragAnchorOriginalIndex = anchorOrig
-      dragMovingOriginals = movingSet
+      dragMovingOriginals = movingOrigSet
+      dragMovingRowKeys = movingKeySet
       draggedRowKey = entry.rowKey
       dragOffsetY = initialOffsetY
       droidHaptics.performDetentSnap()
@@ -275,7 +347,7 @@ fun PlaylistEditorView(
     var working = ephemeralEntries ?: latestDisplayEntries
     var changed = false
     while (dragOffsetY >= rowHeightPx * 0.55f) {
-      val next = stepEphemeralDisplayEntries(working, dragMovingOriginals, stepDir = 1) ?: break
+      val next = stepEphemeralDisplayEntriesByKey(working, dragMovingRowKeys, stepDir = 1) ?: break
       working = next
       dragCurrentPosIndex += 1
       dragOffsetY -= rowHeightPx
@@ -283,7 +355,7 @@ fun PlaylistEditorView(
       droidHaptics.performPotTick()
     }
     while (dragOffsetY <= -rowHeightPx * 0.55f) {
-      val next = stepEphemeralDisplayEntries(working, dragMovingOriginals, stepDir = -1) ?: break
+      val next = stepEphemeralDisplayEntriesByKey(working, dragMovingRowKeys, stepDir = -1) ?: break
       working = next
       dragCurrentPosIndex -= 1
       dragOffsetY += rowHeightPx
@@ -291,53 +363,70 @@ fun PlaylistEditorView(
       droidHaptics.performPotTick()
     }
     if (changed) {
+      val savedIndex = listState.firstVisibleItemIndex
+      val savedOffset = listState.firstVisibleItemScrollOffset
       ephemeralEntries = working
+      listState.requestScrollToItem(savedIndex, savedOffset)
     }
   }
 
   val finalizeDragRelease: () -> Unit = {
-    val residual = dragOffsetY
-    val netDelta = dragCurrentPosIndex - dragStartPosIndex
-    val anchorOrig = dragAnchorOriginalIndex
-    val movingOrigs = dragMovingOriginals
-    draggedRowKey = null
-    dragOffsetY = 0f
-    dragViewportY = Float.NaN
-    dragStartPosIndex = -1
-    dragCurrentPosIndex = -1
-    dragAnchorOriginalIndex = -1
-    dragMovingOriginals = emptySet()
+    if (draggedRowKey != null || ephemeralEntries != null) {
+      val residual = dragOffsetY
+      val netDelta = dragCurrentPosIndex - dragStartPosIndex
+      val anchorOrig = dragAnchorOriginalIndex
+      val movingOrigs = dragMovingOriginals
+      val movingKeys = dragMovingRowKeys
+      val workingSnapshot = ephemeralEntries
+      draggedRowKey = null
+      dragOffsetY = 0f
+      dragViewportY = Float.NaN
+      dragStartPosIndex = -1
+      dragCurrentPosIndex = -1
+      dragAnchorOriginalIndex = -1
+      dragMovingOriginals = emptySet()
+      dragMovingRowKeys = emptySet()
 
-    if (netDelta != 0 && anchorOrig >= 0) {
-      val handledByStep = latestOnMoveTracksStep(anchorOrig, netDelta)
-      if (!handledByStep && movingOrigs.size == 1 && latestQueueSize > 0) {
-        latestOnMoveTrack(anchorOrig, (anchorOrig + netDelta).coerceIn(0, latestQueueSize - 1))
-      }
-      scope.launch {
-        delay(120L)
-        if (draggedRowKey == null) {
-          ephemeralEntries = null
+      if (netDelta != 0 && anchorOrig >= 0) {
+        val savedIndex = listState.firstVisibleItemIndex
+        val savedOffset = listState.firstVisibleItemScrollOffset
+        if (workingSnapshot != null) {
+          committedTrackIdOrder = workingSnapshot.map { it.track.id }
         }
+        val handledByStep = latestOnMoveTracksStep(anchorOrig, netDelta)
+        if (!handledByStep && movingOrigs.size == 1 && latestQueueSize > 0) {
+          latestOnMoveTrack(anchorOrig, (anchorOrig + netDelta).coerceIn(0, latestQueueSize - 1))
+        }
+        listState.requestScrollToItem(savedIndex, savedOffset)
+      } else {
+        ephemeralEntries = null
+        committedTrackIdOrder = null
       }
-    } else {
-      ephemeralEntries = null
-    }
 
-    if (latestUseQueueMotion && abs(residual) > 0.5f && movingOrigs.isNotEmpty()) {
-      settlingOriginalIndices = movingOrigs
-      scope.launch {
-        try {
-          settleOffsetAnim.snapTo(residual)
-          settleOffsetAnim.animateTo(
-            targetValue = 0f,
-            animationSpec = spring(dampingRatio = 0.92f, stiffness = 950f),
-          )
-        } finally {
-          settlingOriginalIndices = emptySet()
+      if (latestUseQueueMotion && abs(residual) > 0.5f && movingKeys.isNotEmpty()) {
+        settlingPreCommitRowKeys = movingKeys
+        settlingPostCommitRowKeys =
+          if (workingSnapshot != null && netDelta != 0) {
+            computePostDropSettlingRowKeys(workingSnapshot, movingKeys)
+          } else {
+            movingKeys
+          }
+        scope.launch {
+          try {
+            settleOffsetAnim.snapTo(residual)
+            settleOffsetAnim.animateTo(
+              targetValue = 0f,
+              animationSpec = spring(dampingRatio = 0.92f, stiffness = 950f),
+            )
+          } finally {
+            settlingPreCommitRowKeys = emptySet()
+            settlingPostCommitRowKeys = emptySet()
+          }
         }
+      } else {
+        settlingPreCommitRowKeys = emptySet()
+        settlingPostCommitRowKeys = emptySet()
       }
-    } else {
-      settlingOriginalIndices = emptySet()
     }
   }
 
@@ -473,29 +562,35 @@ fun PlaylistEditorView(
               }
               .pointerInput(canDragReorder) {
                 if (!canDragReorder) return@pointerInput
-                detectDragGesturesAfterLongPress(
-                  onDragStart = { offset ->
-                    val hitItem =
-                      listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                        offset.y >= item.offset && offset.y <= item.offset + item.size
+                try {
+                  detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                      val hitItem =
+                        listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                          offset.y >= item.offset && offset.y <= item.offset + item.size
+                        }
+                      val entry = hitItem?.let { latestDisplayEntries.getOrNull(it.index) }
+                      if (entry != null) {
+                        dragViewportY = offset.y
+                        beginEphemeralDrag(entry, 0f)
                       }
-                    val entry = hitItem?.let { latestDisplayEntries.getOrNull(it.index) }
-                    if (entry != null) {
-                      dragViewportY = offset.y
-                      beginEphemeralDrag(entry, 0f)
-                    }
-                  },
-                  onDrag = { change, dragAmount ->
-                    if (draggedRowKey == null) return@detectDragGesturesAfterLongPress
-                    change.consume()
-                    dragOffsetY += dragAmount.y
-                    dragViewportY =
-                      (if (dragViewportY.isNaN()) change.position.y else dragViewportY + dragAmount.y)
-                    consumeLocalDragSteps()
-                  },
-                  onDragEnd = { finalizeDragRelease() },
-                  onDragCancel = { finalizeDragRelease() },
-                )
+                    },
+                    onDrag = { change, dragAmount ->
+                      if (draggedRowKey == null) return@detectDragGesturesAfterLongPress
+                      change.consume()
+                      dragOffsetY += dragAmount.y
+                      dragViewportY =
+                        (if (dragViewportY.isNaN()) change.position.y else dragViewportY + dragAmount.y)
+                      consumeLocalDragSteps()
+                    },
+                    onDragEnd = { finalizeDragRelease() },
+                    onDragCancel = { finalizeDragRelease() },
+                  )
+                } finally {
+                  if (draggedRowKey != null) {
+                    finalizeDragRelease()
+                  }
+                }
               },
         ) {
           itemsIndexed(
@@ -508,8 +603,8 @@ fun PlaylistEditorView(
             val isCurrent = originalIndex == currentIndex
             val isSelected = originalIndex in selectedIndices
             val isAnchorDragged = draggedRowKey == entry.rowKey
-            val isDragging = originalIndex in activeDraggingOriginals
-            val isSettling = originalIndex in settlingOriginalIndices
+            val isDragging = entry.rowKey in activeDraggingKeys
+            val isSettling = entry.rowKey in activeSettlingKeys
             val latestRowEntry by rememberUpdatedState(entry)
             val rawRowBg =
               if (isSelected) skin.playlist.selectedBackground else skin.playlist.normalBackground
@@ -604,64 +699,79 @@ fun PlaylistEditorView(
                     .systemGestureExclusion()
                     .onGloballyPositioned { gripCoords = it }
                     .pointerInput(entry.rowKey, canDragReorder) {
-                      awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (!canDragReorder) {
-                          down.consume()
-                          while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) {
-                              latestOnTrackClick(latestRowEntry.originalIndex)
-                              break
-                            }
-                          }
-                          return@awaitEachGesture
-                        }
-
-                        down.consume()
-                        val c = gripCoords
-                        val downRoot = c?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
-                        var prevRootY = downRoot.y
-                        var startedDrag = false
-                        val dragStartSlop = viewConfiguration.touchSlop * 0.5f
-
-                        while (true) {
-                          val event = awaitPointerEvent()
-                          val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
-                          if (!change.pressed) {
-                            if (!startedDrag) {
-                              val gc = gripCoords
-                              val upRoot = gc?.takeIf { it.isAttached }?.localToRoot(change.position) ?: downRoot
-                              if (abs(upRoot.x - downRoot.x) < viewConfiguration.touchSlop &&
-                                abs(upRoot.y - downRoot.y) < viewConfiguration.touchSlop
-                              ) {
+                      try {
+                        awaitEachGesture {
+                          val down = awaitFirstDown(requireUnconsumed = false)
+                          if (!canDragReorder) {
+                            down.consume()
+                            while (true) {
+                              val event = awaitPointerEvent()
+                              val change = event.changes.firstOrNull() ?: break
+                              if (!change.pressed) {
                                 latestOnTrackClick(latestRowEntry.originalIndex)
+                                break
                               }
                             }
-                            if (draggedRowKey == entry.rowKey) {
+                            return@awaitEachGesture
+                          }
+
+                          down.consume()
+                          val c = gripCoords
+                          val downRoot = c?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+                          var prevRootY = downRoot.y
+                          var startedDrag = false
+                          val dragStartSlop = viewConfiguration.touchSlop * 0.5f
+
+                          try {
+                            while (true) {
+                              val event = awaitPointerEvent()
+                              val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                              if (!change.pressed) {
+                                if (!startedDrag) {
+                                  val gc = gripCoords
+                                  val upRoot = gc?.takeIf { it.isAttached }?.localToRoot(change.position) ?: downRoot
+                                  if (abs(upRoot.x - downRoot.x) < viewConfiguration.touchSlop &&
+                                    abs(upRoot.y - downRoot.y) < viewConfiguration.touchSlop
+                                  ) {
+                                    latestOnTrackClick(latestRowEntry.originalIndex)
+                                  }
+                                }
+                                if (draggedRowKey == entry.rowKey) {
+                                  finalizeDragRelease()
+                                }
+                                break
+                              }
+                              if (!startedDrag && change.isConsumed) {
+                                break
+                              }
+                              val gc = gripCoords
+                              val curRoot = gc?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
+                              val rootDySincePrev = curRoot.y - prevRootY
+                              prevRootY = curRoot.y
+                              change.consume()
+
+                              if (!startedDrag && abs(curRoot.y - downRoot.y) >= dragStartSlop) {
+                                startedDrag = true
+                                val wellTopRootY = wellCoords?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y ?: 0f
+                                dragViewportY = curRoot.y - wellTopRootY
+                                beginEphemeralDrag(latestRowEntry, curRoot.y - downRoot.y)
+                                consumeLocalDragSteps()
+                              } else if (startedDrag) {
+                                dragOffsetY += rootDySincePrev
+                                val wellTopRootY = wellCoords?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y ?: 0f
+                                dragViewportY = curRoot.y - wellTopRootY
+                                consumeLocalDragSteps()
+                              }
+                            }
+                          } finally {
+                            if (startedDrag && draggedRowKey == entry.rowKey) {
                               finalizeDragRelease()
                             }
-                            break
                           }
-                          val gc = gripCoords
-                          val curRoot = gc?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
-                          val rootDySincePrev = curRoot.y - prevRootY
-                          prevRootY = curRoot.y
-                          change.consume()
-
-                          if (!startedDrag && abs(curRoot.y - downRoot.y) >= dragStartSlop) {
-                            startedDrag = true
-                            val wellTopRootY = wellCoords?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y ?: 0f
-                            dragViewportY = curRoot.y - wellTopRootY
-                            beginEphemeralDrag(latestRowEntry, curRoot.y - downRoot.y)
-                            consumeLocalDragSteps()
-                          } else if (startedDrag) {
-                            dragOffsetY += rootDySincePrev
-                            val wellTopRootY = wellCoords?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y ?: 0f
-                            dragViewportY = curRoot.y - wellTopRootY
-                            consumeLocalDragSteps()
-                          }
+                        }
+                      } finally {
+                        if (draggedRowKey == entry.rowKey) {
+                          finalizeDragRelease()
                         }
                       }
                     },
@@ -676,9 +786,9 @@ fun PlaylistEditorView(
                     style = skin.typography.buttonLabel,
                     color = if (isSelected || isCurrent) rowTextColor else skin.playlist.indexNumberText,
                   )
-                  if (isAnchorDragged && activeDraggingOriginals.size > 1) {
+                  if (isAnchorDragged && activeDraggingKeys.size > 1) {
                     Text(
-                      text = "×${activeDraggingOriginals.size}",
+                      text = "×${activeDraggingKeys.size}",
                       style = skin.typography.microLabel,
                       color = skin.vfd.phosphorBright,
                     )
@@ -686,7 +796,7 @@ fun PlaylistEditorView(
                 }
               }
               val displayedNum =
-                if (ephemeralEntries != null) displayIndex + 1 else originalIndex + 1
+                if (usingEphemeral) displayIndex + 1 else originalIndex + 1
               Text(
                 text = "$displayedNum.",
                 style = skin.typography.trackRow,

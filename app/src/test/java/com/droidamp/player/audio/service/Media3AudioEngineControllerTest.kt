@@ -20,6 +20,7 @@ import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.PlaylistSortOrder
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.ReplayGainMode
+import com.droidamp.player.domain.model.TimeDisplayMode
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.VisualizerMode
 import com.droidamp.player.domain.model.WinampEqSpec
@@ -1179,5 +1180,45 @@ class Media3AudioEngineControllerTest {
 
     controller.close()
     advanceUntilIdle()
+  }
+
+  @Test
+  fun serviceSnapshotRecovery_hydratesVisualizerAndTimeDisplayModeAndPushesConfig() = runTest {
+    val storeFile = File(tempFolder.root, "vis_recover.preferences_pb")
+    val seedScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    val seedStore = createPreferencesStore(storeFile, seedScope)
+    seedStore.saveVisualizerMode(VisualizerMode.VU_TRUE_PEAK)
+    seedStore.saveTimeDisplayMode(TimeDisplayMode.REMAINING)
+    seedScope.coroutineContext.job.cancelAndJoin()
+
+    val store = createPreferencesStore(storeFile, backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val controller = Media3AudioEngineController(gateway, store, backgroundScope)
+    val tracks = listOf(track("rec-1", durationMs = 180_000L))
+
+    // Simulate service snapshot arriving before DataStore finishes initial hydration
+    gateway.gatewayListener?.onServiceSnapshotRecovered(
+      ServiceRuntimeSnapshot(
+        status = PlaybackStatus.PLAYING,
+        queue = tracks,
+        currentIndex = 0,
+        positionMs = 12_000L,
+        volume = 180,
+        balance = 0,
+        shuffle = false,
+        repeatMode = RepeatMode.ALL,
+        equalizer = EqualizerState(),
+        dspSettings = DspSettings(),
+      ),
+    )
+    controller.awaitInitialHydration()
+    runCurrent()
+
+    assertEquals(VisualizerMode.VU_TRUE_PEAK, controller.playbackState.value.visualizerMode)
+    assertEquals(TimeDisplayMode.REMAINING, controller.playbackState.value.timeDisplayMode)
+    assertEquals(VisualizerMode.VU_TRUE_PEAK to true, gateway.lastVisualizerConfig)
+
+    controller.close()
+    runCurrent()
   }
 }

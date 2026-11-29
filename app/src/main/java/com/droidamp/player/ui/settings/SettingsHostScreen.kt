@@ -127,6 +127,7 @@ fun SettingsHostScreen(
   onImportAutoEqTxtClick: () -> Unit = {},
   onBindCurrentDevice: () -> Unit = {},
   onDeleteDeviceBinding: (String) -> Unit = {},
+  onRefreshSkins: () -> Unit = {},
 ) {
   val motionLab = LocalMotionLab.current
 
@@ -140,6 +141,15 @@ fun SettingsHostScreen(
           managedSafFolders = managedSafFolders,
           scanState = scanState,
           activeSkinName = activeSkinName,
+          availableSkins = availableSkins,
+          activeSkinId = activeSkinId,
+          skinSettings = skinSettings,
+          onSelectSkin = onSelectSkin,
+          onImportSkinClick = onImportSkinClick,
+          onDeleteImportedSkin = onDeleteImportedSkin,
+          onSetLegacyRenderMode = onSetLegacyRenderMode,
+          onSetAutoContrastGuard = onSetAutoContrastGuard,
+          onRefreshSkins = onRefreshSkins,
           onUpdatePreferences = onUpdatePreferences,
           onSelectMusicSource = onSelectMusicSource,
           onAddMusicFolder = onAddMusicFolder,

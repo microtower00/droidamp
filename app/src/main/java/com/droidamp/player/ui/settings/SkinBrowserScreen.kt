@@ -42,10 +42,54 @@ import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.PhosphorLedIndicator
 import com.droidamp.player.ui.components.raisedBevel
 import com.droidamp.player.ui.components.recessedBevel
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 
 private sealed interface SkinGridCell {
   data class EntryCell(val entry: SkinEntry) : SkinGridCell
   data object ImportActionCell : SkinGridCell
+}
+
+@Composable
+fun AppearanceSkinSelectorContent(
+  availableSkins: List<SkinEntry>,
+  activeSkinId: String,
+  skinSettings: SkinSettingsState,
+  onSelectSkin: (String) -> Unit,
+  onImportSkinClick: () -> Unit,
+  onDeleteImportedSkin: (SkinEntry) -> Unit,
+  onSetLegacyRenderMode: (SkinRenderMode) -> Unit,
+  onSetAutoContrastGuard: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val rows = buildSkinGridRows(availableSkins)
+
+  Column(
+    modifier = modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    SettingsSectionHeader(title = "INSTALLED SKINS (${availableSkins.size})")
+    rows.forEach { pair ->
+      SkinGridPairRow(
+        pair = pair,
+        activeSkinId = activeSkinId,
+        onSelectSkin = onSelectSkin,
+        onImportSkinClick = onImportSkinClick,
+        onDeleteImportedSkin = onDeleteImportedSkin,
+      )
+    }
+
+    SettingsDivider()
+    SkinRenderModeSettingRow(
+      selected = skinSettings.legacyRenderMode,
+      onSelect = onSetLegacyRenderMode,
+    )
+
+    SettingsDivider()
+    SkinAutoContrastSettingRow(
+      selected = skinSettings.autoContrastGuard,
+      onSelect = onSetAutoContrastGuard,
+    )
+  }
 }
 
 @Composable
@@ -61,9 +105,7 @@ fun SkinBrowserScreen(
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val cells =
-    availableSkins.map { SkinGridCell.EntryCell(it) } + SkinGridCell.ImportActionCell
-  val rows = cells.chunked(2)
+  val rows = buildSkinGridRows(availableSkins)
 
   SettingsSubScreenScaffold(
     title = "SKINS",
@@ -92,47 +134,20 @@ fun SkinBrowserScreen(
           }
         },
       ) { pair ->
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          pair.forEach { cell ->
-            when (cell) {
-              is SkinGridCell.EntryCell -> {
-                SkinPreviewCard(
-                  entry = cell.entry,
-                  isActive = cell.entry.id == activeSkinId,
-                  onSelect = { onSelectSkin(cell.entry.id) },
-                  onDelete = { onDeleteImportedSkin(cell.entry) },
-                  modifier = Modifier.weight(1f),
-                )
-              }
-              SkinGridCell.ImportActionCell -> {
-                ImportSkinTile(
-                  onClick = onImportSkinClick,
-                  modifier = Modifier.weight(1f),
-                )
-              }
-            }
-          }
-          if (pair.size == 1) {
-            Spacer(Modifier.weight(1f))
-          }
-        }
+        SkinGridPairRow(
+          pair = pair,
+          activeSkinId = activeSkinId,
+          onSelectSkin = onSelectSkin,
+          onImportSkinClick = onImportSkinClick,
+          onDeleteImportedSkin = onDeleteImportedSkin,
+        )
       }
 
       item(key = "legacy-render-mode") {
         SettingsSectionHeader(title = "LEGACY 1999 .WSZ RENDERING")
         Spacer(Modifier.height(4.dp))
         SettingsCardWell {
-          SettingsSegmentedRow(
-            title = "Render Mode",
-            subtitle = "Crisp Vector redraws OG colors cleanly; Classic BMP uses original 1999 bitmap graphics.",
-            options =
-              listOf(
-                SegmentedOption(SkinRenderMode.VECTOR_CHROME, "Crisp Vector"),
-                SegmentedOption(SkinRenderMode.CLASSIC_RAW_BMP, "Classic BMP", isOg = true),
-              ),
+          SkinRenderModeSettingRow(
             selected = skinSettings.legacyRenderMode,
             onSelect = onSetLegacyRenderMode,
           )
@@ -143,14 +158,7 @@ fun SkinBrowserScreen(
         SettingsSectionHeader(title = "CONTRAST GUARD")
         Spacer(Modifier.height(4.dp))
         SettingsCardWell {
-          SettingsSegmentedRow(
-            title = "Auto-Contrast",
-            subtitle = "Automatically boosts low-contrast text on old desktop .wsz palettes unless Raw Colors is selected.",
-            options =
-              listOf(
-                SegmentedOption(true, "Auto Fix"),
-                SegmentedOption(false, "Raw Colors", isOg = true),
-              ),
+          SkinAutoContrastSettingRow(
             selected = skinSettings.autoContrastGuard,
             onSelect = onSetAutoContrastGuard,
           )
@@ -158,6 +166,82 @@ fun SkinBrowserScreen(
       }
     }
   }
+}
+
+private fun buildSkinGridRows(availableSkins: List<SkinEntry>): List<List<SkinGridCell>> =
+  (availableSkins.map { SkinGridCell.EntryCell(it) } + SkinGridCell.ImportActionCell).chunked(2)
+
+@Composable
+private fun SkinGridPairRow(
+  pair: List<SkinGridCell>,
+  activeSkinId: String,
+  onSelectSkin: (String) -> Unit,
+  onImportSkinClick: () -> Unit,
+  onDeleteImportedSkin: (SkinEntry) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    pair.forEach { cell ->
+      when (cell) {
+        is SkinGridCell.EntryCell -> {
+          SkinPreviewCard(
+            entry = cell.entry,
+            isActive = cell.entry.id == activeSkinId,
+            onSelect = { onSelectSkin(cell.entry.id) },
+            onDelete = { onDeleteImportedSkin(cell.entry) },
+            modifier = Modifier.weight(1f),
+          )
+        }
+        SkinGridCell.ImportActionCell -> {
+          ImportSkinTile(
+            onClick = onImportSkinClick,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+    if (pair.size == 1) {
+      Spacer(Modifier.weight(1f))
+    }
+  }
+}
+
+@Composable
+private fun SkinRenderModeSettingRow(
+  selected: SkinRenderMode,
+  onSelect: (SkinRenderMode) -> Unit,
+) {
+  SettingsSegmentedRow(
+    title = "Render Mode",
+    subtitle = "Crisp Vector redraws OG colors cleanly; Classic BMP uses original 1999 bitmap graphics.",
+    options =
+      listOf(
+        SegmentedOption(SkinRenderMode.VECTOR_CHROME, "Crisp Vector"),
+        SegmentedOption(SkinRenderMode.CLASSIC_RAW_BMP, "Classic BMP", isOg = true),
+      ),
+    selected = selected,
+    onSelect = onSelect,
+  )
+}
+
+@Composable
+private fun SkinAutoContrastSettingRow(
+  selected: Boolean,
+  onSelect: (Boolean) -> Unit,
+) {
+  SettingsSegmentedRow(
+    title = "Auto-Contrast",
+    subtitle = "Automatically boosts low-contrast text on old desktop .wsz palettes unless Raw Colors is selected.",
+    options =
+      listOf(
+        SegmentedOption(true, "Auto Fix"),
+        SegmentedOption(false, "Raw Colors", isOg = true),
+      ),
+    selected = selected,
+    onSelect = onSelect,
+  )
 }
 
 @Composable
@@ -169,6 +253,7 @@ private fun SkinPreviewCard(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   val useLedMotion = LocalMotionLab.current.tactileSwitchesEnabled
   val preview = entry.previewPalette
   val cardFaceColor by animateColorAsState(
@@ -182,7 +267,10 @@ private fun SkinPreviewCard(
       modifier
         .background(cardFaceColor)
         .raisedBevel(skin, pressed = isActive)
-        .clickable(onClick = onSelect)
+        .clickable {
+          droidHaptics.performSwitchClick()
+          onSelect()
+        }
         .padding(6.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp),
   ) {
@@ -295,13 +383,17 @@ private fun ImportSkinTile(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
   Column(
     modifier =
       modifier
         .height(94.dp)
         .background(skin.chassis.panelSurfaceAlt)
         .recessedBevel(skin)
-        .clickable(onClick = onClick)
+        .clickable {
+          droidHaptics.performSwitchClick()
+          onClick()
+        }
         .padding(8.dp),
     verticalArrangement = Arrangement.Center,
     horizontalAlignment = Alignment.CenterHorizontally,

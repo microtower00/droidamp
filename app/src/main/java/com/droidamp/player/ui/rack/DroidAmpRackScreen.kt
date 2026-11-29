@@ -512,6 +512,7 @@ fun DroidAmpRackScreen(
       },
       onBindCurrentDevice = { viewModel.bindCurrentDeviceToCurrentSetup() },
       onDeleteDeviceBinding = viewModel::deleteDeviceBinding,
+      onRefreshSkins = viewModel::refreshAvailableSkins,
     )
   }
 

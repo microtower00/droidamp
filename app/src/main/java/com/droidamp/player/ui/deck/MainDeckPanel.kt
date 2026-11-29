@@ -281,6 +281,12 @@ fun MainDeckPanel(
             ) {
               ScrollingMarqueeText(
                 text = gestureVisualState.marqueeOverride ?: transientMarqueeOverride ?: defaultMarquee,
+                continuousScroll =
+                  track != null &&
+                    playbackState.status == PlaybackStatus.PLAYING &&
+                    !isSheetExpanded &&
+                    gestureVisualState.marqueeOverride == null &&
+                    transientMarqueeOverride == null,
               )
             }
 

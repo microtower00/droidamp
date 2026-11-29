@@ -96,8 +96,10 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private var currentBalance: Int = 0
   private var currentRepeatMode: RepeatMode = RepeatMode.OFF
   private var currentShuffle: Boolean = false
-  private var currentLowLatencyAudioBuffer: Boolean = false
+  private var currentLowLatencyAudioBuffer: Boolean = true
   private var currentHandleAudioBecomingNoisy: Boolean = true
+  private var currentVisualizerMode: VisualizerMode = VisualizerMode.SPECTRUM
+  private var currentCapturePcmForVisualizer: Boolean = true
   private var currentReplayGain: ReplayGainMetadata = ReplayGainMetadata.EMPTY
   private var currentIsHeadphoneOrUsbDac: Boolean = false
   private var currentBitPerfectActive: Boolean = false
@@ -119,8 +121,8 @@ class DroidAmpPlaybackService : MediaSessionService() {
     artworkExtractor = SystemArtworkExtractor(this)
     usbDacRouter = AndroidUsbDacAudioRouter(this)
 
-    chain0 = DroidAmpDspChain()
-    chain1 = DroidAmpDspChain()
+    chain0 = buildConfiguredDspChain(includeActiveReplayGain = true)
+    chain1 = buildConfiguredDspChain(includeActiveReplayGain = false)
 
     player0 = buildExoPlayer(chain0, handleAudioFocus = true)
     player1 = buildExoPlayer(chain1, handleAudioFocus = false)
@@ -330,6 +332,21 @@ class DroidAmpPlaybackService : MediaSessionService() {
       .setPauseAtEndOfMediaItems(false)
       .build()
 
+  private fun buildConfiguredDspChain(includeActiveReplayGain: Boolean): DroidAmpDspChain =
+    DroidAmpDspChain().apply {
+      setBitPerfectBypass(currentBitPerfectActive)
+      setOutputDeviceIsHeadphoneOrUsbDac(currentIsHeadphoneOrUsbDac)
+      applyDspSettings(currentDspSettings)
+      applyEqualizerState(currentEqualizerState)
+      applyParametricEqState(currentParametricEqState)
+      setVolume(currentVolume)
+      setBalance(currentBalance)
+      setVisualizerConfig(currentVisualizerMode, currentCapturePcmForVisualizer)
+      if (includeActiveReplayGain) {
+        setReplayGainMetadata(currentReplayGain)
+      }
+    }
+
   private fun rebuildAudioDecksPreservingPlayback() {
     val oldActive = activePlayer()
     val wasPlaying =
@@ -350,6 +367,11 @@ class DroidAmpPlaybackService : MediaSessionService() {
 
     val old0 = player0
     val old1 = player1
+
+    // Construct fresh DSP chains so async old0/old1.release() resetting old AudioProcessors
+    // cannot clear the new decks' VisualizerTapProcessor / EQ / limiter state.
+    chain0 = buildConfiguredDspChain(includeActiveReplayGain = targetActiveDeckId == 0)
+    chain1 = buildConfiguredDspChain(includeActiveReplayGain = targetActiveDeckId == 1)
 
     player0 = buildExoPlayer(chain0, handleAudioFocus = targetActiveDeckId == 0)
     player1 = buildExoPlayer(chain1, handleAudioFocus = targetActiveDeckId == 1)
@@ -1049,6 +1071,8 @@ class DroidAmpPlaybackService : MediaSessionService() {
       mode: VisualizerMode,
       capturePcm: Boolean,
     ) {
+      currentVisualizerMode = mode
+      currentCapturePcmForVisualizer = capturePcm
       chain0.setVisualizerConfig(mode, capturePcm)
       chain1.setVisualizerConfig(mode, capturePcm)
     }

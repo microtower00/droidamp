@@ -72,4 +72,61 @@ class PlaylistKeyAndFilterHelperTest {
     assertEquals(listOf(1, 0, 3, 2, 4), groupUp2.map { it.originalIndex })
     assertNull(stepEphemeralDisplayEntries(groupUp2, movingOriginalIndices = setOf(1, 3), stepDir = -1))
   }
+
+  @Test
+  fun stepEphemeralDisplayEntriesByKey_dragsFirstElementDownAndBackWithoutLoss() {
+    val entries =
+      (0 until 4).map { idx ->
+        PlaylistDisplayEntry(
+          originalIndex = idx,
+          track = track(id = "t-$idx", title = "Track $idx", fileName = "$idx.mp3"),
+          rowKey = "t-$idx#0",
+        )
+      }
+
+    // Drag element #1 (index 0) down twice -> [t-1, t-2, t-0, t-3], then back to 0
+    assertNull(stepEphemeralDisplayEntriesByKey(entries, movingRowKeys = setOf("t-0#0"), stepDir = -1))
+    val step1 = stepEphemeralDisplayEntriesByKey(entries, movingRowKeys = setOf("t-0#0"), stepDir = 1)!!
+    assertEquals(listOf("t-1#0", "t-0#0", "t-2#0", "t-3#0"), step1.map { it.rowKey })
+    val step2 = stepEphemeralDisplayEntriesByKey(step1, movingRowKeys = setOf("t-0#0"), stepDir = 1)!!
+    assertEquals(listOf("t-1#0", "t-2#0", "t-0#0", "t-3#0"), step2.map { it.rowKey })
+    val back1 = stepEphemeralDisplayEntriesByKey(step2, movingRowKeys = setOf("t-0#0"), stepDir = -1)!!
+    val back0 = stepEphemeralDisplayEntriesByKey(back1, movingRowKeys = setOf("t-0#0"), stepDir = -1)!!
+    assertEquals(entries, back0)
+  }
+
+  @Test
+  fun computePostDropSettlingRowKeys_targetsOnlyMovedRowAndNeverInitialSlotOccupant() {
+    // Case 1: Unique tracks — drag t-0 (initial slot 0) to index 2 -> t-1 now sits at slot 0.
+    // Settling set must target "t-0#0" ONLY, never "t-1#0".
+    val droppedUnique =
+      listOf(1, 2, 0, 3).map { orig ->
+        PlaylistDisplayEntry(
+          originalIndex = orig,
+          track = track(id = "t-$orig", title = "Track $orig", fileName = "$orig.mp3"),
+          rowKey = "t-$orig#0",
+        )
+      }
+    assertEquals(
+      setOf("t-0#0"),
+      computePostDropSettlingRowKeys(droppedUnique, movingRowKeys = setOf("t-0#0")),
+    )
+
+    // Case 2: Duplicate track IDs — drag first dup ("dup#0") down past second dup ("dup#1").
+    // Post-commit rebuild assigns "dup#0" to the upper dup and "dup#1" to the moved row at index 2.
+    val dupTrack = track(id = "dup", title = "Dup", fileName = "dup.mp3")
+    val trackB = track(id = "b", title = "B", fileName = "b.mp3")
+    val trackC = track(id = "c", title = "C", fileName = "c.mp3")
+    val droppedDuplicate =
+      listOf(
+        PlaylistDisplayEntry(originalIndex = 1, track = trackB, rowKey = "b#0"),
+        PlaylistDisplayEntry(originalIndex = 2, track = dupTrack, rowKey = "dup#1"),
+        PlaylistDisplayEntry(originalIndex = 0, track = dupTrack, rowKey = "dup#0"),
+        PlaylistDisplayEntry(originalIndex = 3, track = trackC, rowKey = "c#0"),
+      )
+    assertEquals(
+      setOf("dup#1"),
+      computePostDropSettlingRowKeys(droppedDuplicate, movingRowKeys = setOf("dup#0")),
+    )
+  }
 }

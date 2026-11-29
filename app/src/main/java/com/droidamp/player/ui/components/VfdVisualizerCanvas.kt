@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,6 +61,8 @@ fun VfdVisualizerCanvas(
   val skin = LocalDroidAmpSkin.current
   val droidHaptics = rememberDroidAmpHaptics()
   val vis = skin.visualizer
+  val latestModeState = rememberUpdatedState(mode)
+  val latestFrameProviderState = rememberUpdatedState(frameProvider)
 
   val ledRowColors =
     remember(vis) {
@@ -80,6 +84,7 @@ fun VfdVisualizerCanvas(
           droidHaptics.performSwitchClick()
           onCycleMode()
         }
+        .graphicsLayer {}
         .drawWithCache {
           val w = size.width.roundToInt().coerceAtLeast(1)
           val h = size.height.roundToInt().coerceAtLeast(1)
@@ -101,9 +106,16 @@ fun VfdVisualizerCanvas(
           onDrawBehind {
             drawImage(backdropBitmap)
 
-            when (mode) {
+            val activeMode = latestModeState.value
+            val frame =
+              if (activeMode != VisualizerMode.OFF) {
+                latestFrameProviderState.value()
+              } else {
+                VisualizerFrame.SILENT
+              }
+
+            when (activeMode) {
               VisualizerMode.SPECTRUM -> {
-                val frame = frameProvider()
                 val barCount = frame.spectrumBars.size.coerceAtLeast(1)
                 val gap = 2f
                 val barWidth = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
@@ -138,7 +150,6 @@ fun VfdVisualizerCanvas(
                 }
               }
               VisualizerMode.OSCILLOSCOPE -> {
-                val frame = frameProvider()
                 val samples = frame.waveform
                 if (samples.size >= 2) {
                   val centerY = size.height * 0.5f
@@ -155,7 +166,6 @@ fun VfdVisualizerCanvas(
                 }
               }
               VisualizerMode.VU_TRUE_PEAK -> {
-                val frame = frameProvider()
                 val segGap = 1.5f
                 val leftPad = 10f
                 val rightPad = 2f

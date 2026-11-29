@@ -41,6 +41,9 @@ import com.droidamp.player.domain.model.ManagedSafFolder
 import com.droidamp.player.domain.model.ReplayGainMode
 import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.skin.LocalDroidAmpSkin
+import com.droidamp.player.skin.SkinEntry
+import com.droidamp.player.skin.SkinRenderMode
+import com.droidamp.player.skin.SkinSettingsState
 import com.droidamp.player.storage.AppPreferences
 import com.droidamp.player.storage.AudioBufferMode
 import com.droidamp.player.storage.KeepScreenOnMode
@@ -107,11 +110,24 @@ fun SettingsScreen(
   onStartLibraryLoudnessScan: () -> Unit = {},
   onCancelLibraryLoudnessScan: () -> Unit = {},
   onClearLoudnessCache: () -> Unit = {},
+  availableSkins: List<SkinEntry> = emptyList(),
+  activeSkinId: String = "",
+  skinSettings: SkinSettingsState = SkinSettingsState(),
+  onSelectSkin: (String) -> Unit = {},
+  onImportSkinClick: () -> Unit = {},
+  onDeleteImportedSkin: (SkinEntry) -> Unit = {},
+  onSetLegacyRenderMode: (SkinRenderMode) -> Unit = {},
+  onSetAutoContrastGuard: (Boolean) -> Unit = {},
+  onRefreshSkins: () -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
   var expandedAccordion by rememberSaveable { mutableStateOf<SettingsAccordion?>(null) }
   val toggleAccordion: (SettingsAccordion) -> Unit = { target ->
-    expandedAccordion = if (expandedAccordion == target) null else target
+    val expanding = expandedAccordion != target
+    expandedAccordion = if (expanding) target else null
+    if (expanding && target == SettingsAccordion.APPEARANCE) {
+      onRefreshSkins()
+    }
   }
 
   SettingsSubScreenScaffold(
@@ -324,10 +340,15 @@ fun SettingsScreen(
         isExpanded = expandedAccordion == SettingsAccordion.APPEARANCE,
         onToggle = { toggleAccordion(SettingsAccordion.APPEARANCE) },
       ) {
-        SettingsNavRow(
-          title = "Skins",
-          valueSummary = activeSkinName,
-          onClick = { onNavigate(SettingsRoute.SKINS) },
+        AppearanceSkinSelectorContent(
+          availableSkins = availableSkins,
+          activeSkinId = activeSkinId,
+          skinSettings = skinSettings,
+          onSelectSkin = onSelectSkin,
+          onImportSkinClick = onImportSkinClick,
+          onDeleteImportedSkin = onDeleteImportedSkin,
+          onSetLegacyRenderMode = onSetLegacyRenderMode,
+          onSetAutoContrastGuard = onSetAutoContrastGuard,
         )
       }
 

@@ -623,6 +623,10 @@ class DroidAmpViewModel(
     }
   }
 
+  fun refreshAvailableSkins() {
+    skinRepository.refreshSkins(linkedRoots.value.map { it.uriString })
+  }
+
   fun openLibrarySkins() {
     skinRepository.refreshSkins(linkedRoots.value.map { it.uriString })
     _uiState.update {

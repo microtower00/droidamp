@@ -263,6 +263,16 @@ class Media3AudioEngineController(
 
   private suspend fun applyHydratedPreferences(snapshot: DspPreferencesSnapshot) {
     if (sessionRecoveredFromRunningService) {
+      _playbackState.update { state ->
+        state.copy(
+          visualizerMode =
+            if (visualizerModeModifiedInSession) state.visualizerMode else snapshot.visualizerMode,
+          timeDisplayMode =
+            if (timeDisplayModeModifiedInSession) state.timeDisplayMode else snapshot.timeDisplayMode,
+        )
+      }
+      pushVisualizerConfig()
+      syncPollingForVisibility()
       return
     }
 
@@ -1909,6 +1919,7 @@ internal class ServiceBindingAudioEngineGateway(
 
         val snapshot = playbackService.currentRuntimeSnapshot()
         if (snapshot != null && (snapshot.status != PlaybackStatus.STOPPED || snapshot.queue.isNotEmpty())) {
+          flushClientNonTransportStateTo(gateway)
           controllerListener?.onServiceSnapshotRecovered(snapshot)
         } else {
           flushPendingStateTo(gateway)
@@ -1942,20 +1953,24 @@ internal class ServiceBindingAudioEngineGateway(
     ensureBound()
   }
 
+  private fun flushClientNonTransportStateTo(gateway: AudioEngineGateway) {
+    pendingPeqState?.let(gateway::applyParametricEqState)
+    pendingIsHeadphoneOrUsbDac?.let(gateway::applyOutputDeviceIsHeadphoneOrUsbDac)
+    pendingHandleNoisy?.let(gateway::setHandleAudioBecomingNoisy)
+    pendingVisualizerConfig?.let { (mode, capturePcm) ->
+      gateway.applyVisualizerConfig(mode, capturePcm)
+    }
+  }
+
   private fun flushPendingStateTo(gateway: AudioEngineGateway) {
     pendingDspSettings?.let(gateway::applyDspSettings)
     pendingEqState?.let(gateway::applyEqualizerState)
-    pendingPeqState?.let(gateway::applyParametricEqState)
-    pendingIsHeadphoneOrUsbDac?.let(gateway::applyOutputDeviceIsHeadphoneOrUsbDac)
     pendingVolume?.let(gateway::applyVolume)
     pendingBalance?.let(gateway::applyBalance)
     pendingRepeatMode?.let(gateway::setRepeatMode)
     pendingShuffle?.let(gateway::setShuffleEnabled)
     pendingReplayGain?.let(gateway::applyReplayGainMetadata)
-    pendingVisualizerConfig?.let { (mode, capturePcm) ->
-      gateway.applyVisualizerConfig(mode, capturePcm)
-    }
-    pendingHandleNoisy?.let(gateway::setHandleAudioBecomingNoisy)
+    flushClientNonTransportStateTo(gateway)
     pendingLowLatencyAudioBuffer?.let(gateway::setLowLatencyAudioBuffer)
     pendingQueue?.let { (tracks, startIdx, autoPlay) ->
       if (autoPlay) ensureForegroundServiceStarted()
