@@ -1,0 +1,4 @@
+Alpha 3 (v0.1.0-alpha.3) — Milestone 7:
+- 32-bit float audiophile DSP: 24-band PEQ + AutoEQ .txt, BS2B crossfeed, EBU R128 scanner, soft-knee limiter, TPDF dither, 4x True-Peak VU/CLIP, USB DAC native/bit-perfect routing & Signal Path Inspector.
+- Solid-state motion/haptics, 2-finger deck gestures, and whole-app performance optimizations.
+- Accordion Settings with inline skin picker, live VFD animations, and rock-solid queue drag.

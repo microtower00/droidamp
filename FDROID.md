@@ -24,15 +24,15 @@ RepoType: git
 Repo: https://github.com/microtower00/droidamp.git
 
 Builds:
-  - versionName: 0.1.0-alpha.2
-    versionCode: 2
-    commit: v0.1.0-alpha.2
+  - versionName: 0.1.0-alpha.3
+    versionCode: 3
+    commit: v0.1.0-alpha.3
     subdir: app
     gradle:
       - yes
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.1.0-alpha.2
-CurrentVersionCode: 2
+CurrentVersion: 0.1.0-alpha.3
+CurrentVersionCode: 3
 ```

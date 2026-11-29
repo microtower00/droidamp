@@ -8,7 +8,7 @@ A strictly offline, mobile-first Android local music player inspired by late-199
 - **Pure In-App Winamp Aesthetic**: Late-1990s beveled gunmetal chassis, pitch-black recessed VFD wells, phosphor green readouts, yellow→orange→red spectrum & EQ bars, and 7-segment clock. Zero album art inside the app — embedded/folder artwork is exposed only to Android system media surfaces (lockscreen, notification shade, Bluetooth/Android Auto).
 - **Skin-Ready Architecture (`DroidAmpSkin`)**: Every UI element consumes abstract `DroidAmpSkin` tokens and optional sprite slots so future `.wsz` Winamp 2.x skins plug in cleanly.
 
-## Implemented Features (Milestones 1–6)
+## Implemented Features (Milestones 1–7)
 
 ### Hardware Rack & UX (Milestone 1)
 - **Main Deck**: Recessed VFD visualizer (60fps spectrum analyzer / oscilloscope / off), 7-segment elapsed/remaining clock, scrolling marquee, bitrate/sample-rate/channel telemetry, independent Volume (`0..255`) and Balance (`-127..+127`) sliders, transport deck, Shuffle, and Repeat.
@@ -45,6 +45,11 @@ A strictly offline, mobile-first Android local music player inspired by late-199
 - Full `.ini`, `.q1`, `.q2`, and `.eqf` import/export migration with preview dialogs, Music Source switching (`All Device Music` vs. `Selected Folders`) backed by `LibraryMetadataCache`, Hardware Volume Key sync (`SystemAudioBridge`), 3-way Track Transition (`Standard` / `Gapless` / `Crossfade`), and portrait orientation lock.
 - 1-click on-deck EQ `PRESETS` menu with inline preset naming, double-tap resets (`0 dB` EQ bands/preamp, `CTR` balance), deterministic queue-order shuffle, revertible `Low Latency` Audio Buffer toggle, and multi-select queue reorder grip.
 
+### Audiophile DSP Engine, Hardware Motion & Performance Suite (Milestone 7)
+- **32-Bit Float Audiophile DSP Pipeline**: `FloatPipelineNormalizerProcessor` float headroom, 24-band DF2T Parametric EQ (`ParametricEqProcessor`) with Vicanek Nyquist de-cramping and AutoEQ `.txt` import/export, BS2B headphone crossfeed (`Subtle` / `Chu Moy` / `Jan Meier` / `Custom`), EBU R128 loudness scanner (`EbuR128TrackScanner`), 2.5 ms soft-knee lookahead limiter (`SoftKneeLimiterProcessor`), TPDF / noise-shaped dither (`OutputDitherProcessor`), 4× polyphase True-Peak VU + sticky `CLIP` indicator (`TruePeakDetector`), Android 14+ USB DAC native/bit-perfect routing (`UsbDacAudioRouter`), and live Signal Path Inspector (`SignalPathInspectorPopup`).
+- **Solid-State Motion, Haptics & Multi-Touch Deck**: Critically damped `DroidAmpMotion` springs, leaf-spring micro-switches, phosphor LED ignite/afterglow, tactile haptics (`DroidAmpHaptics`), `PointerEventPass.Initial` 2-finger deck `FWD`/`BWD` swipe & double-tap Play/Pause gestures (`DeckMultiTouchGesture`), and zero-stretch scroll stops.
+- **UX Polish & Performance Suite**: Accordion Settings with inline `.wsz` skin picker, restored continuous VFD marquee/visualizer animations, stabilized queue drag anchor & drop settle, and whole-app performance/power gains tracked in [BENCHMARKS.md](BENCHMARKS.md).
+
 ## Roadmap
 
 - [x] **Milestone 1**: `DroidAmpSkin` contract, shared domain contracts, skeuomorphic hardware rack UI
@@ -53,11 +58,12 @@ A strictly offline, mobile-first Android local music player inspired by late-199
 - [x] **Milestone 4**: Pure Kotlin Winamp format codecs (`.eqf`, `winamp.q1`/`q2`, `winamp.ini`, `.m3u`/`.m3u8`/`.pls`) & `AUTO` EQ
 - [x] **Milestone 5**: `.wsz` Winamp 2.x skin archive parser, sprite slicer & Augmented `.wsz` skin engine
 - [x] **Milestone 6**: Dedicated Settings UI (folder management, Music Source & Volume Sync, DSP controls, Winamp import/export migration, `.wsz` skin browser & UX polish)
+- [x] **Milestone 7**: Audiophile 32-bit float DSP engine, USB DAC native/bit-perfect routing, Signal Path Inspector, solid-state motion/haptics, 2-finger deck gestures & whole-app performance optimizations
 
 ## Build, Test & Install
 
 ```bash
-# Run JVM unit tests (200 tests)
+# Run JVM unit tests (260 tests)
 ./gradlew testDebugUnitTest
 
 # Build debug APK
@@ -75,7 +81,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 DroidAmp follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH[-alpha.N|-beta.N|-rc.N]`) paired with a strictly monotonic Android `versionCode` in [`app/build.gradle.kts`](app/build.gradle.kts) (see [ADR-025](DECISIONS.md)).
 
 - **Pre-releases (`alpha` / `beta` / `rc`)**: Published under [GitHub Releases](https://github.com/microtower00/droidamp/releases) with a sideloadable APK attached.
-- **Current Alpha**: `v0.1.0-alpha.2` (`versionCode = 2`).
+- **Current Alpha**: `v0.1.0-alpha.3` (`versionCode = 3`).
 
 ## Documentation
 
@@ -83,6 +89,7 @@ DroidAmp follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH[-alpha.N|-be
 - [DECISIONS.md](DECISIONS.md) — Architectural & UX Decision Log (ADR-001 through ADR-025)
 - [SETTINGS_ROADMAP.md](SETTINGS_ROADMAP.md) — Milestone 6 Settings roadmap (Classic Winamp 1:1 ↔ Mobile-Optimized)
 - [MOTION_ROADMAP.md](MOTION_ROADMAP.md) — Hardware motion language, Motion Lab Quick Wins & deeper craft motion roadmap
+- [BENCHMARKS.md](BENCHMARKS.md) — Permanent performance & power benchmark budgets and measured optimization gains
 - [WORKFLOW.md](WORKFLOW.md) — Agentic development workflow & verification playbook
 - [RETROSPECTIVE_M2_M4.md](RETROSPECTIVE_M2_M4.md) — Milestones 2–4 build & verification retrospective
 - [FDROID.md](FDROID.md) — F-Droid submission metadata & checklist

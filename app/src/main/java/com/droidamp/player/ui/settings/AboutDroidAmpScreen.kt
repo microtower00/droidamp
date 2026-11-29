@@ -51,9 +51,9 @@ fun AboutDroidAmpScreen(
             context.packageManager.getPackageInfo(context.packageName, 0)
           }
         val code = PackageInfoCompat.getLongVersionCode(pkgInfo)
-        val name = pkgInfo.versionName ?: "0.1.0-alpha.1"
+        val name = pkgInfo.versionName ?: "0.1.0-alpha.3"
         "v$name (Build $code)"
-      }.getOrDefault("v0.1.0-alpha.1")
+      }.getOrDefault("v0.1.0-alpha.3")
     }
 
   SettingsSubScreenScaffold(
