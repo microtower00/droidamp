@@ -12,16 +12,38 @@
 
 ---
 
-## 2. Automated Upstream Release & GitHub Actions Secrets
+## 2. Configure GitHub Actions Secrets & Push Release (`v0.2.0`)
 
-Once `v0.2.0` is pushed and tagged on GitHub (`microtower00/droidamp`):
-- GitHub Actions secrets configured via API on `microtower00/droidamp`:
-  - `RELEASE_KEYSTORE_BASE64`
-  - `RELEASE_KEYSTORE_PASSWORD`
-  - `RELEASE_KEY_ALIAS`
-  - `RELEASE_KEY_PASSWORD`
-- Release workflow (`.github/workflows/release.yml`) publishes:
-  `https://github.com/microtower00/droidamp/releases/download/v0.2.0/droidamp-v0.2.0-release.apk`
+Local commits and annotated tag `v0.2.0` are prepared locally on branches `master` and `release`, and were intentionally **not pushed** yet because automated upload of the GitHub Actions signing secrets timed out waiting for interactive permission approval. Pushing `v0.2.0` before the secrets exist would cause `.github/workflows/release.yml` to fail or produce an unsigned APK.
+
+1. **Upload the 4 repository secrets** on `microtower00/droidamp` (via GitHub UI `Settings -> Secrets and variables -> Actions`, or CLI):
+   ```bash
+   set -a
+   source /home/michele/.config/droidamp-signing/signing.properties
+   set +a
+   base64 -w 0 /home/michele/.config/droidamp-signing/droidamp-release.jks | gh secret set RELEASE_KEYSTORE_BASE64 --repo microtower00/droidamp
+   printf '%s' "$storePassword" | gh secret set RELEASE_KEYSTORE_PASSWORD --repo microtower00/droidamp
+   printf '%s' "$keyAlias"      | gh secret set RELEASE_KEY_ALIAS --repo microtower00/droidamp
+   printf '%s' "$keyPassword"   | gh secret set RELEASE_KEY_PASSWORD --repo microtower00/droidamp
+   ```
+   *(If `gh` is not installed/authenticated, upload those exact 4 names in GitHub Web UI -> Settings -> Secrets and variables -> Actions.)*
+
+2. *(Optional before pushing `v0.2.0`)* **Remove legacy `1_rack_resting.png`** if you want only the 5 fresh `v0.2.0` screenshots in Fastlane before tagging `v0.2.0`:
+   ```bash
+   cd /home/michele/Documents/droidamp
+   git rm fastlane/metadata/android/en-US/images/phoneScreenshots/1_rack_resting.png
+   git commit -m "chore(fastlane): remove legacy alpha.1 resting screenshot"
+   git checkout release && git merge --ff-only master && git checkout master
+   git tag -f -a v0.2.0 -m "DroidAmp v0.2.0"
+   ```
+
+3. **Push `master`, `release`, and `v0.2.0` to GitHub**:
+   ```bash
+   cd /home/michele/Documents/droidamp
+   git push origin master release v0.2.0
+   ```
+   Wait for `.github/workflows/release.yml` to finish and confirm it publishes:
+   `https://github.com/microtower00/droidamp/releases/download/v0.2.0/droidamp-v0.2.0-release.apk`
 - Reproducibility verified locally: signed R8 release APK (`app-release.apk`, `3,498,194` bytes) vs unsigned build (`DROIDAMP_KEYSTORE_PATH=/nonexistent ./gradlew assembleRelease`) had `216` ZIP payload entries with **`0` byte differences (`diffs: []`)**.
 
 ---
