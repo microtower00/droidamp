@@ -47,6 +47,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -394,6 +400,20 @@ fun EqualizerPanel(
                   Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .semantics {
+                      this.contentDescription = "Equalizer preamp"
+                      this.stateDescription = "${formatSignedDb(eqState.preampDb)} dB"
+                      progressBarRangeInfo =
+                        ProgressBarRangeInfo(
+                          current = eqState.preampDb.coerceIn(WinampEqSpec.MIN_DB, WinampEqSpec.MAX_DB),
+                          range = WinampEqSpec.MIN_DB..WinampEqSpec.MAX_DB,
+                          steps = 47,
+                        )
+                      setProgress { targetDb ->
+                        latestPreampChange(snapHalfDb(targetDb))
+                        true
+                      }
+                    }
                     .pointerInput(Unit) {
                       var lastTapUpMs = 0L
                       awaitEachGesture {
@@ -651,6 +671,32 @@ fun EqualizerPanel(
                       left = i * colWidth,
                       width = colWidth,
                       height = size.height,
+                    )
+                  }
+                }
+                Row(modifier = Modifier.fillMaxSize()) {
+                  for (bandIndex in 0 until WinampEqSpec.BAND_COUNT) {
+                    val bandDb = eqState.bandsDb[bandIndex]
+                    Box(
+                      modifier =
+                        Modifier
+                          .weight(1f)
+                          .fillMaxHeight()
+                          .semantics {
+                            this.contentDescription =
+                              "Equalizer band ${WinampEqSpec.BAND_READOUT_LABELS[bandIndex]}"
+                            this.stateDescription = "${formatSignedDb(bandDb)} dB"
+                            progressBarRangeInfo =
+                              ProgressBarRangeInfo(
+                                current = bandDb.coerceIn(WinampEqSpec.MIN_DB, WinampEqSpec.MAX_DB),
+                                range = WinampEqSpec.MIN_DB..WinampEqSpec.MAX_DB,
+                                steps = 47,
+                              )
+                            setProgress { targetDb ->
+                              latestBandChange(bandIndex, snapHalfDb(targetDb))
+                              true
+                            }
+                          },
                     )
                   }
                 }

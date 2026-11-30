@@ -39,6 +39,7 @@ fun ManageFoldersScreen(
 ) {
   val skin = LocalDroidAmpSkin.current
   var acknowledgedInaccessibleUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var pendingRemoveFolder by remember { mutableStateOf<ManagedSafFolder?>(null) }
 
   SettingsSubScreenScaffold(
     title = "MANAGE MUSIC FOLDERS",
@@ -131,7 +132,7 @@ fun ManageFoldersScreen(
               ) {
                 BeveledButton(
                   label = "REMOVE",
-                  onClick = { onRemoveFolder(folder) },
+                  onClick = { pendingRemoveFolder = folder },
                   modifier = Modifier.height(26.dp),
                   contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 )
@@ -167,7 +168,7 @@ fun ManageFoldersScreen(
                 )
                 BeveledButton(
                   label = "REMOVE",
-                  onClick = { onRemoveFolder(folder) },
+                  onClick = { pendingRemoveFolder = folder },
                   modifier = Modifier.weight(0.9f).height(28.dp),
                   contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                 )
@@ -177,5 +178,19 @@ fun ManageFoldersScreen(
         }
       }
     }
+  }
+
+  pendingRemoveFolder?.let { folder ->
+    SettingsConfirmDialog(
+      title = "REMOVE FOLDER?",
+      headline = folder.displayName.uppercase(),
+      detail = "Unlink \"${folder.displayName}\" from DroidAmp's library? Audio files on your storage will not be deleted.",
+      confirmLabel = "REMOVE",
+      onConfirm = {
+        pendingRemoveFolder = null
+        onRemoveFolder(folder)
+      },
+      onDismiss = { pendingRemoveFolder = null },
+    )
   }
 }

@@ -55,6 +55,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -537,6 +539,7 @@ fun BeveledButton(
   spritePressed: ImageBitmap? = null,
   contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
   enablePressHaptic: Boolean = true,
+  contentDescription: String? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
   val interactionSource = remember { MutableInteractionSource() }
@@ -548,7 +551,7 @@ fun BeveledButton(
     Box(
       modifier =
         modifier
-          .semantics { this.contentDescription = label }
+          .semantics { this.contentDescription = contentDescription ?: label }
           .clickable(
             enabled = enabled,
             role = Role.Button,
@@ -570,8 +573,16 @@ fun BeveledButton(
       modifier
         .skinClippedBackground(skin, if (isPressed) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
         .raisedBevel(skin, pressed = isPressed)
+        .let { m ->
+          if (!contentDescription.isNullOrBlank()) {
+            m.semantics { this.contentDescription = contentDescription }
+          } else {
+            m
+          }
+        }
         .clickable(
           enabled = enabled,
+          role = Role.Button,
           interactionSource = interactionSource,
           indication = null,
           onClick = onClick,
@@ -703,7 +714,10 @@ fun BeveledLedToggleButton(
     Box(
       modifier =
         modifier
-          .semantics { this.contentDescription = label }
+          .semantics {
+            this.contentDescription = label
+            this.toggleableState = ToggleableState(checked)
+          }
           .clickable(
             enabled = enabled,
             role = Role.Switch,
@@ -725,8 +739,12 @@ fun BeveledLedToggleButton(
       modifier
         .skinClippedBackground(skin, if (isPressed || checked) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
         .raisedBevel(skin, pressed = isPressed)
+        .semantics {
+          this.toggleableState = ToggleableState(checked)
+        }
         .clickable(
           enabled = enabled,
+          role = Role.Switch,
           interactionSource = interactionSource,
           indication = null,
           onClick = onClick,

@@ -53,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -785,6 +787,9 @@ fun PlaylistEditorView(
                     text = "≡",
                     style = skin.typography.buttonLabel,
                     color = if (isSelected || isCurrent) rowTextColor else skin.playlist.indexNumberText,
+                    modifier = androidx.compose.ui.Modifier.semantics {
+                      this.contentDescription = "Drag to reorder track"
+                    },
                   )
                   if (isAnchorDragged && activeDraggingKeys.size > 1) {
                     Text(
@@ -857,6 +862,7 @@ fun PlaylistEditorView(
                       enabled = canMoveSelectionUp,
                       modifier = Modifier.height(26.dp),
                       contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                      contentDescription = "Move track up",
                     )
                     Spacer(Modifier.width(2.dp))
                     BeveledButton(
@@ -865,6 +871,7 @@ fun PlaylistEditorView(
                       enabled = canMoveSelectionDown,
                       modifier = Modifier.height(26.dp),
                       contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                      contentDescription = "Move track down",
                     )
                   }
                 }
@@ -876,6 +883,7 @@ fun PlaylistEditorView(
                   enabled = canMoveSelectionUp,
                   modifier = Modifier.height(26.dp),
                   contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                  contentDescription = "Move track up",
                 )
                 Spacer(Modifier.width(2.dp))
                 BeveledButton(
@@ -884,6 +892,7 @@ fun PlaylistEditorView(
                   enabled = canMoveSelectionDown,
                   modifier = Modifier.height(26.dp),
                   contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                  contentDescription = "Move track down",
                 )
               }
             }

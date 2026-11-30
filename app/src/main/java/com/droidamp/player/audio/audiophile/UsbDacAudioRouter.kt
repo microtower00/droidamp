@@ -1,5 +1,6 @@
 package com.droidamp.player.audio.audiophile
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -249,6 +250,9 @@ class AndroidUsbDacAudioRouter(
       return applyPreferredApi34(audioManager, attributes, device, requestedMode, desiredSampleRateHz)
     }
 
+    // MODIFY_AUDIO_SETTINGS is intentionally omitted to preserve the strictly offline manifest
+    // invariant; runCatching falls back cleanly if the platform rejects mixer calls.
+    @SuppressLint("MissingPermission")
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun clearApi34(
       audioManager: AudioManager,
@@ -258,6 +262,7 @@ class AndroidUsbDacAudioRouter(
       runCatching { audioManager.clearPreferredMixerAttributes(attributes, device) }
     }
 
+    @SuppressLint("MissingPermission")
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun applyPreferredApi34(
       audioManager: AudioManager,

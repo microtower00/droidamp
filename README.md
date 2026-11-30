@@ -80,8 +80,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 DroidAmp follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH[-alpha.N|-beta.N|-rc.N]`) paired with a strictly monotonic Android `versionCode` in [`app/build.gradle.kts`](app/build.gradle.kts) (see [ADR-025](DECISIONS.md)).
 
+- **Current Release**: `v0.2.0` (`versionCode = 4`) — signed R8-minified APK on [GitHub Releases](https://github.com/microtower00/droidamp/releases) and configured for **F-Droid Reproducible Builds** (see [FDROID.md](FDROID.md)).
 - **Pre-releases (`alpha` / `beta` / `rc`)**: Published under [GitHub Releases](https://github.com/microtower00/droidamp/releases) with a sideloadable APK attached.
-- **Current Alpha**: `v0.1.0-alpha.3` (`versionCode = 3`).
+- **v0.2.0 Highlights**: Minimal native lockscreen/notification media controls with seekbar & cold `onPlaybackResumption`, `"Open With"` (`ACTION_VIEW`) support for audio, `.m3u`/`.m3u8`/`.pls`, `.wsz`, and `.eqf`, persistent queue & playback position across process death, 5-second `[UNDO]` protection banner, selective offline backup rules, offline crash/diagnostic export, TalkBack polish, and Gunmetal Rack + Phosphor VFD custom vector app icon.
+- **Verification**: 272 JVM unit tests (`57` suites), `lintRelease` clean (0 errors), 243 Android instrumentation tests across Tiers 1–4 (`Pixel`/AVD), and deterministic unsigned F-Droid payload parity (`diffs: []`).
 
 ## Documentation
 

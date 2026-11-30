@@ -48,6 +48,16 @@ data class SkinSettingsState(
     autoContrastGuard && skinId !in rawColorOverrideSkinIds
 }
 
+enum class ImportSlotKind {
+  WSZ_SKIN,
+  EQF_PRESET,
+  AUTO_EQ_TXT,
+  MIGRATION_INI,
+  MIGRATION_Q1,
+  MIGRATION_Q2,
+  EXTERNAL_INTENT,
+}
+
 /**
  * Explicit user-facing recovery & override notifications (`ADR-029` "Inform + Allow Overriding").
  * Never fail silently or strip user agency: every fallback or wrong-slot file offers clear actions.
@@ -63,6 +73,7 @@ sealed interface SkinRecoveryNotice {
     val fileName: String,
     val detectedFormat: DetectedWinampFormat,
     val rawBytes: ByteArray,
+    val attemptedSlot: ImportSlotKind = ImportSlotKind.WSZ_SKIN,
   ) : SkinRecoveryNotice
 
   data class DuplicateSkinConflict(

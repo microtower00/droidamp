@@ -368,7 +368,7 @@ class EmulatorPerformanceGateTest {
       val titleBounds =
         composeTestRule
           .onNode(
-            hasText("DROIDAMP QUEUE", substring = true) or
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
               hasText("DROIDAMP LIBRARY", substring = true) or
               hasText("DROIDAMP PLAYLIST", substring = true),
             useUnmergedTree = true,

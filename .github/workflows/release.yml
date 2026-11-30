@@ -24,23 +24,49 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests & assemble APK
-        run: ./gradlew testDebugUnitTest assembleDebug
-
-      - name: Audit merged manifest for forbidden offline permissions
+      - name: Decode release signing keystore
+        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/droidamp-release.jks"
+          echo "DROIDAMP_KEYSTORE_PATH=${RUNNER_TEMP}/droidamp-release.jks" >> "$GITHUB_ENV"
+
+      - name: Run unit tests, lintRelease & build signed release APK
+        env:
+          DROIDAMP_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          DROIDAMP_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          DROIDAMP_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew testDebugUnitTest --max-workers=2 --console=plain && ./gradlew assembleRelease --max-workers=2 --console=plain && ./gradlew lintRelease --max-workers=2 --console=plain
+
+      - name: Audit release merged manifest for forbidden offline permissions
+        run: |
+          MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
           test -f "$MANIFEST"
-          for perm in "android.permission.INTERNET" "android.permission.ACCESS_NETWORK_STATE" "android.permission.RECORD_AUDIO"; do
-            if grep -q "$perm" "$MANIFEST"; then
-              echo "ERROR: Forbidden permission found in merged manifest: $perm"
+          for perm in \
+            "android.permission.INTERNET" \
+            "android.permission.ACCESS_NETWORK_STATE" \
+            "android.permission.RECORD_AUDIO" \
+            "android.permission.MODIFY_AUDIO_SETTINGS" \
+            "android.permission.BLUETOOTH" \
+            "android.permission.BLUETOOTH_CONNECT" \
+            "android.permission.BLUETOOTH_ADMIN" \
+            "android.permission.BLUETOOTH_SCAN"; do
+            if grep -q "\"$perm\"" "$MANIFEST"; then
+              echo "ERROR: Forbidden permission found in release manifest: $perm"
               exit 1
             fi
           done
+          echo "Offline release manifest audit passed."
 
-      - name: Stage versioned APK artifact
+      - name: Stage signed release APK artifact
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk "droidamp-${GITHUB_REF_NAME}-debug.apk"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Signed release APK not produced (verify RELEASE_KEYSTORE_* secrets)."
+            exit 1
+          fi
+          cp "$APK_PATH" "droidamp-${GITHUB_REF_NAME}-release.apk"
 
       - name: Create GitHub Release
         env:
@@ -51,7 +77,7 @@ jobs:
           if [[ "$TAG" == *"-alpha"* || "$TAG" == *"-beta"* || "$TAG" == *"-rc"* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          gh release create "$TAG" "droidamp-${TAG}-debug.apk" \
+          gh release create "$TAG" "droidamp-${TAG}-release.apk" \
             --title "DroidAmp ${TAG}" \
             --generate-notes \
             $PRERELEASE_FLAG

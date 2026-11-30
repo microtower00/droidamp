@@ -2,6 +2,9 @@ package com.droidamp.player.audio.service
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
@@ -33,7 +36,7 @@ class DroidAmpAudioRenderersFactory @JvmOverloads constructor(
       DefaultAudioSink.Builder(context)
         .setEnableFloatOutput(useFloatSink)
         .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-        .setAudioProcessors(dspChain.asArray())
+        .setAudioProcessorChain(DroidAmpAudioProcessorChain(dspChain.asArray()))
     if (lowLatencyPcmBuffer) {
       builder.setAudioTrackBufferSizeProvider(
         DefaultAudioTrackBufferSizeProvider.Builder()
@@ -45,4 +48,25 @@ class DroidAmpAudioRenderersFactory @JvmOverloads constructor(
     }
     return builder.build()
   }
+}
+
+/**
+ * Supplies DroidAmp's custom DSP processors directly to [DefaultAudioSink] without appending
+ * Media3's [androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor] or
+ * [androidx.media3.common.audio.SonicAudioProcessor], which reject 32-bit float PCM output.
+ */
+@OptIn(UnstableApi::class)
+private class DroidAmpAudioProcessorChain(
+  private val processors: Array<AudioProcessor>,
+) : AudioProcessorChain {
+  override fun getAudioProcessors(): Array<AudioProcessor> = processors
+
+  override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters =
+    PlaybackParameters.DEFAULT
+
+  override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
+
+  override fun getMediaDuration(playoutDuration: Long): Long = playoutDuration
+
+  override fun getSkippedOutputFrameCount(): Long = 0L
 }

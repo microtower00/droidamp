@@ -1,9 +1,15 @@
 package com.droidamp.player.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,15 +24,26 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
+import com.droidamp.player.diagnostics.DiagnosticRuntimeSummary
+import com.droidamp.player.diagnostics.DroidAmpDiagnostics
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.ui.components.BeveledButton
 import com.droidamp.player.ui.components.RecessedWell
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val REPO_URL = "https://github.com/microtower00/droidamp"
 
@@ -34,9 +51,68 @@ private const val REPO_URL = "https://github.com/microtower00/droidamp"
 fun AboutDroidAmpScreen(
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
+  diagnosticRuntimeSummary: DiagnosticRuntimeSummary? = null,
+  onDiagnosticFeedback: (String) -> Unit = {},
 ) {
   val skin = LocalDroidAmpSkin.current
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val hasActivityResultOwner = LocalActivityResultRegistryOwner.current != null
+  var lastCrashSummary by remember { mutableStateOf("No crash log recorded.") }
+  var pendingDiagnosticExportText by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(context) {
+    val log = DroidAmpDiagnostics.readLastCrashLog(context)
+    lastCrashSummary =
+      if (log.isNullOrBlank()) {
+        "No crash log recorded."
+      } else {
+        log.lineSequence()
+          .firstOrNull { it.startsWith("Exception:") || it.startsWith("TimestampUtc:") }
+          ?: log.lineSequence().firstOrNull().orEmpty()
+      }
+  }
+
+  val exportDiagnosticLauncher =
+    if (hasActivityResultOwner) {
+      rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val text = pendingDiagnosticExportText
+        pendingDiagnosticExportText = null
+        if (uri != null && text != null) {
+          scope.launch(Dispatchers.IO) {
+            val saved =
+              runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                  out.write(text.toByteArray(Charsets.UTF_8))
+                  out.flush()
+                }
+              }.isSuccess
+            withContext(Dispatchers.Main) {
+              onDiagnosticFeedback(
+                if (saved) "EXPORTED DIAGNOSTIC REPORT" else "DIAGNOSTIC EXPORT FAILED",
+              )
+            }
+          }
+        }
+      }
+    } else {
+      null
+    }
+
+  val buildReport: suspend () -> String = {
+    val runtime =
+      diagnosticRuntimeSummary
+        ?: DiagnosticRuntimeSummary(
+          storageBackend = "unknown",
+          activeSkinId = skin.id,
+          activeSkinName = skin.displayName,
+          playbackStatus = "unknown",
+          queueSize = 0,
+          dspSummary = "unknown",
+        )
+    DroidAmpDiagnostics.buildDiagnosticReport(context, runtime)
+  }
+
   val versionSummary =
     remember(context) {
       runCatching {
@@ -51,9 +127,9 @@ fun AboutDroidAmpScreen(
             context.packageManager.getPackageInfo(context.packageName, 0)
           }
         val code = PackageInfoCompat.getLongVersionCode(pkgInfo)
-        val name = pkgInfo.versionName ?: "0.1.0-alpha.3"
+        val name = pkgInfo.versionName ?: "0.2.0"
         "v$name (Build $code)"
-      }.getOrDefault("v0.1.0-alpha.3")
+      }.getOrDefault("v0.2.0")
     }
 
   SettingsSubScreenScaffold(
@@ -181,6 +257,68 @@ fun AboutDroidAmpScreen(
           if (index < credits.lastIndex) {
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(skin.chassis.divider))
           }
+        }
+      }
+
+      SettingsSectionHeader(title = "DIAGNOSTICS & CRASH LOG")
+      SettingsCardWell {
+        Text(
+          text = "Offline ring-buffer diagnostics stored locally only. Zero analytics or network transmission.",
+          style = skin.typography.microLabel,
+          color = skin.chassis.labelMuted,
+        )
+        RecessedWell(
+          modifier = Modifier.fillMaxWidth(),
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+          Text(
+            text = lastCrashSummary,
+            style = skin.typography.microLabel,
+            color = skin.vfd.phosphorDim,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          BeveledButton(
+            label = "COPY REPORT",
+            onClick = {
+              scope.launch {
+                val report = buildReport()
+                val clipboard =
+                  context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val copied =
+                  if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("DroidAmp Diagnostic Report", report))
+                    true
+                  } else {
+                    false
+                  }
+                onDiagnosticFeedback(
+                  if (copied) "DIAGNOSTIC REPORT COPIED" else "CLIPBOARD UNAVAILABLE",
+                )
+              }
+            },
+            highlighted = true,
+            modifier = Modifier.weight(1f).height(30.dp),
+          )
+          BeveledButton(
+            label = "EXPORT LOG",
+            onClick = {
+              if (exportDiagnosticLauncher == null) {
+                onDiagnosticFeedback("EXPORT UNAVAILABLE IN PREVIEW")
+              } else {
+                scope.launch {
+                  pendingDiagnosticExportText = buildReport()
+                  exportDiagnosticLauncher.launch("droidamp-diagnostic-report.txt")
+                }
+              }
+            },
+            modifier = Modifier.weight(1f).height(30.dp),
+          )
         }
       }
     }

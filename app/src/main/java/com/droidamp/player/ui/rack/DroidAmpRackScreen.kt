@@ -27,9 +27,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,13 +40,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -75,6 +82,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.droidamp.player.audio.audiophile.AudiophileFeatureFlags
+import com.droidamp.player.diagnostics.DiagnosticRuntimeSummary
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
 import com.droidamp.player.ui.deck.SignalPathInspectorPopup
 import com.droidamp.player.domain.model.PlaybackState
@@ -83,10 +91,13 @@ import com.droidamp.player.domain.model.StorageBackend
 import com.droidamp.player.skin.ClassicDroidAmpSkin
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.skin.TransportIconType
+import com.droidamp.player.ui.components.BeveledButton
 import com.droidamp.player.ui.components.DroidAmpMotion
+import com.droidamp.player.ui.components.HardwarePanel
 import com.droidamp.player.ui.components.LocalMotionLab
 import com.droidamp.player.ui.components.MotionLabRuntime
 import com.droidamp.player.ui.components.ObserveRecomposition
+import com.droidamp.player.ui.components.RecessedWell
 import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 import com.droidamp.player.ui.components.rememberReducedMotionEnabled
 import com.droidamp.player.ui.deck.DeckGestureVisualState
@@ -133,11 +144,9 @@ fun DroidAmpRackScreen(
   val scope = rememberCoroutineScope()
   val playbackStateState = viewModel.playbackState.collectAsStateWithLifecycle()
   val structuralPlaybackState by
-    remember(viewModel) {
-      viewModel.playbackState
-        .map { it.copy(positionMs = 0L) }
-        .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.playbackState.value.copy(positionMs = 0L))
+    remember(playbackStateState) {
+      derivedStateOf { playbackStateState.value.copy(positionMs = 0L) }
+    }
   val visualizerFrameState = viewModel.visualizerFrame.collectAsStateWithLifecycle()
   val linkedRoots by viewModel.linkedRoots.collectAsStateWithLifecycle()
   val managedSafFolders by viewModel.managedSafFolders.collectAsStateWithLifecycle()
@@ -513,7 +522,41 @@ fun DroidAmpRackScreen(
       onBindCurrentDevice = { viewModel.bindCurrentDeviceToCurrentSetup() },
       onDeleteDeviceBinding = viewModel::deleteDeviceBinding,
       onRefreshSkins = viewModel::refreshAvailableSkins,
+      diagnosticRuntimeSummary =
+        DiagnosticRuntimeSummary(
+          storageBackend = storageBackend.name,
+          activeSkinId = activeSkin.id,
+          activeSkinName =
+            availableSkins.firstOrNull { it.id == activeSkin.id }?.displayName ?: activeSkin.displayName,
+          playbackStatus = structuralPlaybackState.status.name,
+          queueSize = structuralPlaybackState.queue.size,
+          dspSummary =
+            "EQ=${if (structuralPlaybackState.equalizer.enabled) "ON" else "OFF"} " +
+              "PEQ=${if (parametricEqState.enabled) "ON" else "OFF"} " +
+              "RG=${dspSettings.replayGainMode.name} " +
+              "BS2B=${dspSettings.bs2bPreset.name} " +
+              "LIM=${if (dspSettings.limiterEnabled) "ON" else "OFF"} " +
+              "XFADE=${dspSettings.crossfadeSeconds}s " +
+              "OUT=${activeOutputDevice.type.name} " +
+              "DAC=${dspSettings.usbDacOutputMode.name}",
+        ),
+      onDiagnosticFeedback = viewModel::showDiagnosticStatusBanner,
     )
+  }
+
+  LaunchedEffect(uiState.statusBanner) {
+    if (uiState.statusBanner != null) {
+      delay(3_500L)
+      viewModel.dismissStatusBanner()
+    }
+  }
+
+  LaunchedEffect(uiState.queueUndoBanner?.id) {
+    val bannerId = uiState.queueUndoBanner?.id
+    if (bannerId != null) {
+      delay(5_000L)
+      viewModel.dismissQueueUndoBanner(bannerId)
+    }
   }
 
   BackHandler(enabled = uiState.isSettingsOpen || uiState.isSheetExpanded) {
@@ -1074,6 +1117,69 @@ fun DroidAmpRackScreen(
             .background(scrimBrush),
       )
 
+      val activeUndoBanner = uiState.queueUndoBanner
+      val activeStatusBanner = uiState.statusBanner
+      if (activeUndoBanner != null || !activeStatusBanner.isNullOrBlank()) {
+        val bottomClearance = if (uiState.isSheetExpanded) 120.dp else 48.dp
+        HardwarePanel(
+          modifier =
+            Modifier
+              .align(Alignment.BottomCenter)
+              .fillMaxWidth()
+              .navigationBarsPadding()
+              .padding(start = 10.dp, end = 10.dp, bottom = bottomClearance),
+        ) {
+          RecessedWell(
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (activeUndoBanner != null) {
+                Text(
+                  text = activeUndoBanner.message,
+                  style = currentSkin.typography.vfdInfo,
+                  color = currentSkin.vfd.phosphorBright,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                BeveledButton(
+                  label = "UNDO",
+                  onClick = viewModel::undoLastQueueAction,
+                  highlighted = true,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                )
+                BeveledButton(
+                  label = "✕",
+                  onClick = { viewModel.dismissQueueUndoBanner(activeUndoBanner.id) },
+                  contentDescription = "Dismiss undo banner",
+                  contentPadding = PaddingValues(horizontal = 7.dp, vertical = 5.dp),
+                )
+              } else if (!activeStatusBanner.isNullOrBlank()) {
+                Text(
+                  text = activeStatusBanner,
+                  style = currentSkin.typography.vfdInfo,
+                  color = currentSkin.vfd.phosphorBright,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                BeveledButton(
+                  label = "✕",
+                  onClick = viewModel::dismissStatusBanner,
+                  contentDescription = "Dismiss status banner",
+                  contentPadding = PaddingValues(horizontal = 7.dp, vertical = 5.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
       if (uiState.showSavePlaylistDialog) {
         SavePlaylistDialog(
           totalTrackCount = structuralPlaybackState.queue.size,
@@ -1177,7 +1283,9 @@ private fun DeckPlaybackSlot(
 @Composable
 private fun DroidAmpRackPreview() {
   CompositionLocalProvider(LocalDroidAmpSkin provides ClassicDroidAmpSkin) {
-    val holder = PreviewDroidAmpViewModel(FakeMusicSourceRepository(startLinked = false))
+    val holder: PreviewDroidAmpViewModel = viewModel {
+      PreviewDroidAmpViewModel(FakeMusicSourceRepository(startLinked = false))
+    }
     DroidAmpRackScreen(viewModel = holder.delegate)
   }
 }

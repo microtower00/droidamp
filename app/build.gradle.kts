@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
@@ -6,10 +9,10 @@ plugins {
 
 // SemVer + pre-release versioning convention (ADR-025)
 val appVersionMajor = 0
-val appVersionMinor = 1
+val appVersionMinor = 2
 val appVersionPatch = 0
-val appPreReleaseTag = "alpha.3" // Empty string for stable releases
-val appVersionCode = 3           // Strictly monotonic integer per published build
+val appPreReleaseTag = "" // Empty string for stable releases
+val appVersionCode = 4           // Strictly monotonic integer per published build
 val appVersionName =
   if (appPreReleaseTag.isBlank()) {
     "$appVersionMajor.$appVersionMinor.$appVersionPatch"
@@ -29,10 +32,47 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseSigningProps = Properties().apply {
+      val extPropsFile = File(System.getProperty("user.home"), ".config/droidamp-signing/signing.properties")
+      if (extPropsFile.isFile) {
+        extPropsFile.inputStream().use { load(it) }
+      }
+    }
+    val envKeystorePath = providers.environmentVariable("DROIDAMP_KEYSTORE_PATH").orNull
+    val envKeystorePassword = providers.environmentVariable("DROIDAMP_KEYSTORE_PASSWORD").orNull
+    val envKeyAlias = providers.environmentVariable("DROIDAMP_KEY_ALIAS").orNull
+    val envKeyPassword = providers.environmentVariable("DROIDAMP_KEY_PASSWORD").orNull
+
+    val resolvedStoreFilePath = envKeystorePath ?: releaseSigningProps.getProperty("storeFile")
+    val resolvedStorePassword = envKeystorePassword ?: releaseSigningProps.getProperty("storePassword")
+    val resolvedKeyAlias = envKeyAlias ?: releaseSigningProps.getProperty("keyAlias")
+    val resolvedKeyPassword = envKeyPassword ?: releaseSigningProps.getProperty("keyPassword")
+    val hasReleaseSigning =
+      !resolvedStoreFilePath.isNullOrBlank() &&
+        File(resolvedStoreFilePath).isFile &&
+        !resolvedStorePassword.isNullOrBlank() &&
+        !resolvedKeyAlias.isNullOrBlank() &&
+        !resolvedKeyPassword.isNullOrBlank()
+
+    signingConfigs {
+      if (hasReleaseSigning) {
+        create("release") {
+          storeFile = File(resolvedStoreFilePath!!)
+          storePassword = resolvedStorePassword
+          keyAlias = resolvedKeyAlias
+          keyPassword = resolvedKeyPassword
+        }
+      }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseSigning) {
+              signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {

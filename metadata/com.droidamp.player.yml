@@ -1,0 +1,27 @@
+Categories:
+  - Multimedia
+License: GPL-3.0-or-later
+SourceCode: https://github.com/microtower00/droidamp
+IssueTracker: https://github.com/microtower00/droidamp/issues
+Changelog: https://github.com/microtower00/droidamp/releases
+
+AutoName: DroidAmp
+
+RepoType: git
+Repo: https://github.com/microtower00/droidamp.git
+Binaries: https://github.com/microtower00/droidamp/releases/download/v%v/droidamp-v%v-release.apk
+
+Builds:
+  - versionName: 0.2.0
+    versionCode: 4
+    commit: v0.2.0
+    subdir: app
+    gradle:
+      - yes
+
+AllowedAPKSigningKeys: b248de68bc47fa52d1c8ed0f00652860cb613e96aee4d02def104f6b7b3f2ebf
+
+AutoUpdateMode: Version v%v
+UpdateCheckMode: Tags
+CurrentVersion: 0.2.0
+CurrentVersionCode: 4

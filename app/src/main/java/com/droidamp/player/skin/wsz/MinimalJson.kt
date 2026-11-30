@@ -36,6 +36,11 @@ data class JsonNumber(
     if (raw.contains('.') || raw.contains('e') || raw.contains('E')) return null
     return raw.toIntOrNull()
   }
+
+  fun toStrictLongOrNull(): Long? {
+    if (raw.contains('.') || raw.contains('e') || raw.contains('E')) return null
+    return raw.toLongOrNull()
+  }
 }
 
 data class JsonBoolean(

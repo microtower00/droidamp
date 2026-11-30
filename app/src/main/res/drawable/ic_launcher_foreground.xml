@@ -1,30 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
+
+    <!-- Outer hardware chassis drop shadow -->
+    <path
+        android:fillColor="#6605070A"
+        android:pathData="M24,29.5h61v52h-61z" />
+
+    <!-- Gunmetal raised bevel frame (outer rim: 23..85 x 28..80) -->
+    <path
+        android:fillColor="#FF2B3343"
+        android:pathData="M23,28h62v52h-62z" />
+    <!-- Top & Left outer bright bevel highlights -->
+    <path
+        android:fillColor="#FF6E7B92"
+        android:pathData="M23,28h62v1.6h-62zM23,28h1.6v52h-1.6z" />
+    <path
+        android:fillColor="#FF485368"
+        android:pathData="M24.6,29.6h58.8v1h-58.8zM24.6,29.6h1v48.8h-1z" />
+    <!-- Bottom & Right outer shadow bevels -->
+    <path
+        android:fillColor="#FF090C11"
+        android:pathData="M23,78.4h62v1.6h-62zM83.4,28h1.6v52h-1.6z" />
+    <path
+        android:fillColor="#FF161C26"
+        android:pathData="M24.6,77.4h58.8v1h-58.8zM82.4,29.6h1v48.8h-1z" />
+
+    <!-- Classic 1999 Winamp metallic blue titlebar -->
+    <path android:pathData="M26.5,31.2h55v6h-55z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
+                android:startX="26.5"
+                android:startY="34"
+                android:endX="81.5"
+                android:endY="34"
                 android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
+                <item android:color="#FF183A70" android:offset="0.0" />
+                <item android:color="#FF2D599A" android:offset="0.5" />
+                <item android:color="#FF183A70" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+    <!-- Titlebar horizontal anodized grooves -->
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:fillColor="#FF7A94BD"
+        android:pathData="M34,32.8h39v0.8h-39zM34,34.8h39v0.8h-39z" />
+    <!-- Titlebar power & status LEDs -->
+    <path
+        android:fillColor="#FFFFB020"
+        android:pathData="M28.5,32.7h3v3h-3z" />
+    <path
+        android:fillColor="#FF32F832"
+        android:pathData="M76.5,32.7h3v3h-3z" />
+
+    <!-- Recessed VFD well bevel frame -->
+    <path
+        android:fillColor="#FF070A08"
+        android:pathData="M26.5,39.2h55v31.6h-55z" />
+    <path
+        android:fillColor="#FF546179"
+        android:pathData="M26.5,69.8h55v1h-55zM80.5,39.2h1v31.6h-1z" />
+    <!-- Pitch-black VFD phosphor screen interior -->
+    <path
+        android:fillColor="#FF040805"
+        android:pathData="M27.7,40.4h52.6v29.2h-52.6z" />
+    <!-- Subtle VFD background grid lines -->
+    <path
+        android:fillColor="#FF0D1B10"
+        android:pathData="M27.7,47.5h52.6v0.7h-52.6zM27.7,55h52.6v0.7h-52.6zM27.7,62.5h52.6v0.7h-52.6z" />
+
+    <!-- 7 Phosphor VFD Spectrum Bars: bottom phosphor green (#28F028) -->
+    <path
+        android:fillColor="#FF28F028"
+        android:pathData="M31.0,61.0h4.6v6.5h-4.6zM37.5,61.0h4.6v6.5h-4.6zM44.0,61.0h4.6v6.5h-4.6zM50.5,61.0h4.6v6.5h-4.6zM57.0,61.0h4.6v6.5h-4.6zM63.5,61.0h4.6v6.5h-4.6zM70.0,61.0h4.6v6.5h-4.6z" />
+
+    <!-- Yellow-green segment tier (y = 56.5 .. 60.2) -->
+    <path
+        android:fillColor="#FFA8F020"
+        android:pathData="M31.0,56.8h4.6v3.4h-4.6zM37.5,56.5h4.6v3.7h-4.6zM44.0,56.5h4.6v3.7h-4.6zM50.5,56.5h4.6v3.7h-4.6zM57.0,56.5h4.6v3.7h-4.6zM63.5,56.5h4.6v3.7h-4.6zM70.0,58.6h4.6v1.6h-4.6z" />
+
+    <!-- Bright yellow segment tier (y = 52.0 .. 55.7) -->
+    <path
+        android:fillColor="#FFF8EC1A"
+        android:pathData="M37.5,52.0h4.6v3.7h-4.6zM44.0,52.0h4.6v3.7h-4.6zM50.5,52.0h4.6v3.7h-4.6zM57.0,52.8h4.6v2.9h-4.6zM63.5,52.0h4.6v3.7h-4.6z" />
+
+    <!-- Warm amber-orange segment tier (y = 47.6 .. 51.2) -->
+    <path
+        android:fillColor="#FFFA8214"
+        android:pathData="M37.5,49.4h4.6v1.8h-4.6zM44.0,47.6h4.6v3.6h-4.6zM50.5,47.8h4.6v3.4h-4.6zM63.5,47.6h4.6v3.6h-4.6z" />
+
+    <!-- Top peak red tier (y = 43.8 .. 46.8) -->
+    <path
+        android:fillColor="#FFF02414"
+        android:pathData="M44.0,43.8h4.6v3.0h-4.6zM63.5,45.2h4.6v1.6h-4.6z" />
+
+    <!-- Crisp glowing white-phosphor peak-hold caps -->
+    <path
+        android:fillColor="#FFE2F8E6"
+        android:pathData="M31.0,53.4h4.6v1.3h-4.6zM37.5,46.6h4.6v1.3h-4.6zM44.0,41.6h4.6v1.3h-4.6zM50.5,45.2h4.6v1.3h-4.6zM57.0,50.0h4.6v1.3h-4.6zM63.5,42.8h4.6v1.3h-4.6zM70.0,55.6h4.6v1.3h-4.6z" />
+
+    <!-- Bottom micro beveled transport key bank -->
+    <path
+        android:fillColor="#FF3A4458"
+        android:pathData="M27.5,72.4h9.8v4.2h-9.8zM38.5,72.4h9.8v4.2h-9.8zM49.5,72.4h9.8v4.2h-9.8zM60.5,72.4h9.8v4.2h-9.8zM71.5,72.4h9.8v4.2h-9.8z" />
+    <!-- Active phosphor LED indicator bar inside Play key -->
+    <path
+        android:fillColor="#FF32F832"
+        android:pathData="M40.0,73.9h6.8v1.2h-6.8z" />
+    <!-- Subtle key highlight lines -->
+    <path
+        android:fillColor="#FF7A88A2"
+        android:pathData="M27.5,72.4h9.8v0.8h-9.8zM38.5,72.4h9.8v0.8h-9.8zM49.5,72.4h9.8v0.8h-9.8zM60.5,72.4h9.8v0.8h-9.8zM71.5,72.4h9.8v0.8h-9.8z" />
 </vector>

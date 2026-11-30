@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -808,9 +809,10 @@ class Tier4WorkloadsAndDeviceTest {
           composeRule.onNode(hasText("▶ PLAY (1)")).assertIsDisplayed().performClick()
           composeRule.waitForIdle()
 
-          composeRule.onNode(hasText("DROIDAMP PLAYLIST ▼")).assertIsDisplayed()
+          composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
           assertEquals(PlaybackStatus.PLAYING, engine.playbackState.value.status)
           assertEquals("Dawn", engine.playbackState.value.currentTrack?.title)
+          E2eRackDriver(composeRule).collapseSheetByTitleTap()
           DroidAmpSelectors.marqueeText(composeRule, "SOLARIS - DAWN").assertIsDisplayed()
         } finally {
           uiScope.cancel()
@@ -1176,8 +1178,12 @@ class Tier4WorkloadsAndDeviceTest {
           composeRule.waitForIdle()
           assertEquals(1, engine.playbackState.value.queue.size)
 
-          // Double-tap track B -> starts playing track B, switches to PLAYLIST
-          DroidAmpSelectors.doubleTapNode(DroidAmpSelectors.libraryTrackRow(composeRule, "Beta - Second Track"))
+          // Select track B + [▶ PLAY (1)] -> starts playing track B, switches to PLAYLIST (ADR-024)
+          DroidAmpSelectors.singleTapNode(
+            composeRule,
+            DroidAmpSelectors.libraryTrackRow(composeRule, "Beta - Second Track"),
+          )
+          DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).performClick()
           composeRule.waitForIdle()
           assertEquals(PlaybackStatus.PLAYING, engine.playbackState.value.status)
           assertEquals("Second Track", engine.playbackState.value.currentTrack?.title)
@@ -1209,8 +1215,9 @@ class Tier4WorkloadsAndDeviceTest {
           DroidAmpSelectors.jumpFilterCloseButton(composeRule).performClick()
           composeRule.waitForIdle()
 
-          // Trigger [LIST] -> SAVE .M3U8 and verify real M3U8 export + round-trip
-          driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistListButton(composeRule), "LIST OPTS", "SAVE .M3U8")
+          // Trigger [LIST] -> SAVE AS PLAYLIST... and verify real M3U8 export + round-trip
+          driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistListButton(composeRule), "LIST OPTS", "SAVE AS PLAYLIST...")
+          composeRule.onNode(hasText("SAVE") and hasClickAction()).performClick()
           composeRule.waitUntil(3_000L) { !vm.uiState.value.statusBanner.isNullOrBlank() }
           assertEquals(3, engine.playbackState.value.queue.size)
           assertFalse(vm.uiState.value.statusBanner.isNullOrBlank())
@@ -1716,9 +1723,9 @@ class Tier4MainActivityDeviceTest {
     val driver = E2eRackDriver.fromMainActivity(activityRule)
     driver.waitForIdle()
 
-    activityRule.onNode(hasText("DROIDAMP PLAYLIST ▲")).assertIsDisplayed()
+    activityRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)).assertIsDisplayed()
     DroidAmpSelectors.emptyFolderTitlePeeking(activityRule).assertIsDisplayed()
-    activityRule.onNode(hasText("TAP TO LINK YOUR MUSIC FOLDER (SAF)")).assertIsDisplayed()
+    activityRule.onNode(hasText("TAP TO CHOOSE YOUR MUSIC FOLDER")).assertIsDisplayed()
 
     driver.expandSheetByTitleTap()
     DroidAmpSelectors.emptyFolderTitleExpanded(activityRule).assertIsDisplayed()
@@ -1727,8 +1734,18 @@ class Tier4MainActivityDeviceTest {
     driver.collapseSheetByTitleTap()
     driver.clickEjectOnDeck()
     activityRule.onNode(hasText("DROIDAMP LIBRARY ▼")).assertIsDisplayed()
-    DroidAmpSelectors.libraryPrimaryPlayButton(activityRule).assertIsNotEnabled()
-    DroidAmpSelectors.libraryPrimaryQueueButton(activityRule).assertIsNotEnabled()
+    DroidAmpSelectors.libraryFoldersTab(activityRule).assertIsDisplayed()
+    DroidAmpSelectors.libraryPlaylistsTab(activityRule).assertIsDisplayed()
+    DroidAmpSelectors.libraryFoldersTab(activityRule).performClick()
+    activityRule.waitForIdle()
+    DroidAmpSelectors.emptyFolderTitleExpanded(activityRule).assertIsDisplayed()
+    DroidAmpSelectors.selectMusicFolderButton(activityRule).assertIsDisplayed().assertIsEnabled()
+    assertTrue(
+      activityRule
+        .onAllNodes(hasText("▶ PLAY", substring = true) or hasText("+ QUEUE", substring = true))
+        .fetchSemanticsNodes()
+        .isEmpty(),
+    )
   }
 
   @Test // T4-S9
@@ -1799,7 +1816,11 @@ class Tier4MainActivityDeviceTest {
     // Non-interactive swipe buffer tap must NOT expand sheet
     val peekingTitle =
       activityRule
-        .onNode(hasText("DROIDAMP PLAYLIST ▲") or hasText("DROIDAMP LIBRARY ▲"), useUnmergedTree = true)
+        .onNode(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
+            hasText("DROIDAMP LIBRARY ▲"),
+          useUnmergedTree = true,
+        )
         .assertIsDisplayed()
         .fetchSemanticsNode()
     val handleNode = findClickableAncestor(peekingTitle) ?: peekingTitle
@@ -1810,7 +1831,10 @@ class Tier4MainActivityDeviceTest {
     DroidAmpSelectors.peekingSheetTitleBar(activityRule).assertIsDisplayed()
     assertTrue(
       activityRule
-        .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+        .onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP LIBRARY ▼"),
+        )
         .fetchSemanticsNodes()
         .isEmpty(),
     )
@@ -1822,7 +1846,10 @@ class Tier4MainActivityDeviceTest {
     DroidAmpSelectors.peekingSheetTitleBar(activityRule).assertIsDisplayed()
     assertTrue(
       activityRule
-        .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+        .onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP LIBRARY ▼"),
+        )
         .fetchSemanticsNodes()
         .isEmpty(),
     )
@@ -1839,7 +1866,10 @@ class Tier4MainActivityDeviceTest {
     DroidAmpSelectors.peekingSheetTitleBar(activityRule).assertIsDisplayed()
     assertTrue(
       activityRule
-        .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+        .onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP LIBRARY ▼"),
+        )
         .fetchSemanticsNodes()
         .isEmpty(),
     )

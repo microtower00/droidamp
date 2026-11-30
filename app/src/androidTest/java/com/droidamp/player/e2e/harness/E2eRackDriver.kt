@@ -26,6 +26,8 @@ import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.SheetMode
 import com.droidamp.player.skin.ClassicDroidAmpSkin
 import com.droidamp.player.skin.LocalDroidAmpSkin
+import com.droidamp.player.storage.AppPreferences
+import com.droidamp.player.storage.InMemoryAppPreferencesRepository
 import com.droidamp.player.ui.rack.DroidAmpRackScreen
 import com.droidamp.player.ui.rack.DroidAmpViewModel
 import com.droidamp.player.ui.rack.FakeAudioEngineController
@@ -92,10 +94,12 @@ open class E2eRackDriver(
   }
 
   fun ensureSheetExpanded(mode: SheetMode? = null) {
+    val expandedTitleMatcher =
+      (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+        hasText("DROIDAMP PLAYLIST ▼") or
+        hasText("DROIDAMP LIBRARY ▼")
     val isExpanded =
-      rule.onAllNodes(
-        hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"),
-      ).fetchSemanticsNodes().isNotEmpty()
+      rule.onAllNodes(expandedTitleMatcher).fetchSemanticsNodes().isNotEmpty()
     if (!isExpanded) {
       if (mode == SheetMode.LIBRARY) {
         DroidAmpSelectors.deckEjectButton(rule).performClick()
@@ -109,11 +113,12 @@ open class E2eRackDriver(
         rule.onAllNodesWithText("DROIDAMP LIBRARY ▼").fetchSemanticsNodes().isNotEmpty()
       if (!inLibrary) {
         val hasLibButton =
-          rule.onAllNodes(hasText("LIB") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+          rule.onAllNodes((hasText("LIBRARY") or hasText("LIB")) and hasClickAction())
+            .fetchSemanticsNodes()
+            .isNotEmpty()
         if (hasLibButton) {
           DroidAmpSelectors.playlistLibButton(rule).performClick()
         } else {
-          // EmptyFolderWell is active in PLAYLIST mode (no "LIB" button): collapse and tap deck Eject (⏏).
           collapseSheetByTitleTap()
           DroidAmpSelectors.deckEjectButton(rule).performClick()
         }
@@ -121,7 +126,10 @@ open class E2eRackDriver(
       }
     } else if (mode == SheetMode.PLAYLIST) {
       val inPlaylist =
-        rule.onAllNodesWithText("DROIDAMP PLAYLIST ▼").fetchSemanticsNodes().isNotEmpty()
+        rule.onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP PLAYLIST ▼"),
+        ).fetchSemanticsNodes().isNotEmpty()
       if (!inPlaylist) {
         DroidAmpSelectors.libraryPlButton(rule).performClick()
         rule.waitForIdle()
@@ -132,7 +140,9 @@ open class E2eRackDriver(
   fun ensureSheetCollapsed() {
     val isExpanded =
       rule.onAllNodes(
-        hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"),
+        (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+          hasText("DROIDAMP PLAYLIST ▼") or
+          hasText("DROIDAMP LIBRARY ▼"),
       ).fetchSemanticsNodes().isNotEmpty()
     if (isExpanded) {
       collapseSheetByTitleTap()
@@ -325,6 +335,7 @@ open class E2eRackDriver(
       autoPlay: Boolean = false,
       initialVolume: Int? = null,
       prelinkedRootUri: String? = null,
+      appPreferences: AppPreferences = AppPreferences(),
     ): IsolatedRackDriver {
       val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
       try {
@@ -343,7 +354,12 @@ open class E2eRackDriver(
           }
         }
 
-        val viewModel = DroidAmpViewModel(audioEngine = engine, musicRepository = repository)
+        val viewModel =
+          DroidAmpViewModel(
+            audioEngine = engine,
+            musicRepository = repository,
+            appPreferencesRepository = InMemoryAppPreferencesRepository(appPreferences),
+          )
 
         rule.setContent {
           CompositionLocalProvider(LocalDroidAmpSkin provides ClassicDroidAmpSkin) {

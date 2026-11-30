@@ -68,7 +68,7 @@ interface MediaStoreGateway {
   ): MediaStorePlaylistFileRecord?
 }
 
-class AndroidMediaStoreGateway(
+class AndroidMediaStoreGateway @JvmOverloads constructor(
   context: Context,
   private val decoderCapabilityChecker: AudioDecoderCapabilityChecker = DefaultAllSupportedDecoderChecker,
 ) : MediaStoreGateway {
@@ -368,7 +368,7 @@ class AndroidMediaStoreGateway(
           id = "$PRIVATE_FILE_ID_PREFIX${outFile.absolutePath}",
           uriString = outFile.absolutePath,
           name = fileName,
-          format = "m3u8",
+          format = StorageSupportedFormats.playlistFormatFor(fileName),
           folderPath = dir.absolutePath,
         )
       }
@@ -382,7 +382,7 @@ class AndroidMediaStoreGateway(
   }
 }
 
-class MediaStoreMusicSourceRepository(
+class MediaStoreMusicSourceRepository @JvmOverloads constructor(
   private val gateway: MediaStoreGateway,
   private val metadataExtractor: AudioMetadataExtractor,
   private val playlistCodec: PlaylistFileCodec = WinampPlaylistCodec(),
@@ -677,7 +677,7 @@ class MediaStoreMusicSourceRepository(
           id = written.id,
           uriString = written.uriString,
           name = StorageSupportedFormats.playlistDisplayName(written.name),
-          format = "m3u8",
+          format = written.format,
           trackCount = resolvedTracks.size,
           totalDurationMs = resolvedTracks.sumOf { it.durationMs.coerceAtLeast(0L) },
         ),

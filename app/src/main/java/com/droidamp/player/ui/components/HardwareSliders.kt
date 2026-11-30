@@ -21,6 +21,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -76,6 +82,8 @@ fun HorizontalHardwareSlider(
   stepCount: Int = 0,
   hapticOnDetent: Boolean = false,
   centerDetentHaptic: Boolean = false,
+  contentDescription: String? = null,
+  stateDescriptionText: String? = null,
 ) {
   val skin = LocalDroidAmpSkin.current
   val motionLab = LocalMotionLab.current
@@ -119,6 +127,33 @@ fun HorizontalHardwareSlider(
       modifier
         .fillMaxWidth()
         .height(height)
+        .semantics {
+          if (!contentDescription.isNullOrBlank()) {
+            this.contentDescription = contentDescription
+          }
+          if (!stateDescriptionText.isNullOrBlank()) {
+            this.stateDescription = stateDescriptionText
+          }
+          val safeSteps = if (latestStepCount > 1) latestStepCount - 1 else 0
+          progressBarRangeInfo =
+            ProgressBarRangeInfo(
+              current = latestValue.coerceIn(0f, 1f),
+              range = 0f..1f,
+              steps = safeSteps,
+            )
+          setProgress { targetValue ->
+            val clamped = targetValue.coerceIn(0f, 1f)
+            val resolved =
+              if (latestStepCount > 0) {
+                ((clamped * latestStepCount).roundToInt() / latestStepCount.toFloat()).coerceIn(0f, 1f)
+              } else {
+                clamped
+              }
+            latestOnChange(resolved)
+            latestOnFinished()
+            true
+          }
+        }
         .pointerInput(Unit) {
           var lastTapTimeMs = 0L
           var lastTapX = Float.NaN

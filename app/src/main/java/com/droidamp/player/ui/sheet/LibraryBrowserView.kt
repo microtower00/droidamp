@@ -328,6 +328,7 @@ fun LibraryBrowserView(
                       spritePressed = skin.sprites.mobileRowPlayPressed,
                       modifier = Modifier.size(width = 32.dp, height = 28.dp),
                       contentPadding = PaddingValues(0.dp),
+                      contentDescription = "Play folder ${folder.name}",
                     )
                     Spacer(Modifier.width(4.dp))
                     BeveledButton(
@@ -342,6 +343,7 @@ fun LibraryBrowserView(
                       spritePressed = skin.sprites.mobileRowEnqueuePressed,
                       modifier = Modifier.size(width = 32.dp, height = 28.dp),
                       contentPadding = PaddingValues(0.dp),
+                      contentDescription = "Enqueue folder ${folder.name}",
                     )
                   }
                 }
@@ -394,6 +396,7 @@ fun LibraryBrowserView(
                       spritePressed = skin.sprites.mobileRowPlayPressed,
                       modifier = Modifier.size(width = 32.dp, height = 28.dp),
                       contentPadding = PaddingValues(0.dp),
+                      contentDescription = "Play ${track.displayLabel}",
                     )
                     Spacer(Modifier.width(4.dp))
                     BeveledButton(
@@ -408,6 +411,7 @@ fun LibraryBrowserView(
                       spritePressed = skin.sprites.mobileRowEnqueuePressed,
                       modifier = Modifier.size(width = 32.dp, height = 28.dp),
                       contentPadding = PaddingValues(0.dp),
+                      contentDescription = "Enqueue ${track.displayLabel}",
                     )
                   }
                 }
@@ -500,6 +504,7 @@ fun LibraryBrowserView(
                         spritePressed = skin.sprites.mobileRowPlayPressed,
                         modifier = Modifier.size(width = 32.dp, height = 28.dp),
                         contentPadding = PaddingValues(0.dp),
+                        contentDescription = "Play playlist ${pl.name}",
                       )
                       Spacer(Modifier.width(4.dp))
                       BeveledButton(
@@ -514,6 +519,7 @@ fun LibraryBrowserView(
                         spritePressed = skin.sprites.mobileRowEnqueuePressed,
                         modifier = Modifier.size(width = 32.dp, height = 28.dp),
                         contentPadding = PaddingValues(0.dp),
+                        contentDescription = "Enqueue playlist ${pl.name}",
                       )
                     }
                   }

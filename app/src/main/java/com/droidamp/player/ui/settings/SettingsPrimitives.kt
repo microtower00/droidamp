@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -119,7 +124,8 @@ fun SettingsSubScreenScaffold(
                   .size(width = 26.dp, height = 22.dp)
                   .background(skin.bevel.buttonFace)
                   .raisedBevel(skin, thickness = 1.dp)
-                  .clickable {
+                  .semantics { this.contentDescription = "Back" }
+                  .clickable(role = Role.Button) {
                     droidHaptics.performSwitchClick()
                     onBack()
                   },
@@ -297,7 +303,7 @@ fun <T> SettingsSegmentedRow(
             } else {
               null
             },
-          modifier = Modifier.weight(1f).height(28.dp),
+          modifier = Modifier.weight(1f).heightIn(min = 28.dp),
         )
       }
     }
@@ -341,14 +347,15 @@ fun <T> SettingsRadioGroup(
           modifier =
             Modifier
               .weight(1f)
-              .height(30.dp)
+              .heightIn(min = 30.dp)
               .background(if (isSelected) skin.bevel.buttonFacePressed else skin.bevel.buttonFace)
               .raisedBevel(skin, pressed = isSelected)
-              .clickable {
+              .semantics { this.selected = isSelected }
+              .clickable(role = Role.RadioButton) {
                 droidHaptics.performSwitchClick()
                 onSelect(opt.value)
               }
-              .padding(horizontal = 6.dp),
+              .padding(horizontal = 6.dp, vertical = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
         ) {
@@ -415,6 +422,8 @@ fun SettingsSliderRow(
       stepCount = stepCount,
       hapticOnDetent = hapticOnDetent,
       centerDetentHaptic = centerDetentHaptic,
+      contentDescription = title,
+      stateDescriptionText = valueLabel,
     )
   }
 }
@@ -593,6 +602,61 @@ fun SettingsAccordionCard(
       Column(modifier = Modifier.fillMaxWidth()) {
         Spacer(Modifier.height(4.dp))
         SettingsCardWell(content = content)
+      }
+    }
+  }
+}
+
+@Composable
+fun SettingsConfirmDialog(
+  title: String,
+  headline: String,
+  detail: String,
+  confirmLabel: String,
+  onConfirm: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val skin = LocalDroidAmpSkin.current
+  androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    com.droidamp.player.ui.components.HardwarePanel(modifier = Modifier.fillMaxWidth()) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        com.droidamp.player.ui.components.ChassisTitleBar(title = title)
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = headline,
+            style = skin.typography.buttonLabel,
+            color = skin.vfd.ledAmber,
+          )
+          RecessedWell(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(8.dp),
+          ) {
+            Text(
+              text = detail,
+              style = skin.typography.emptyBody,
+              color = skin.vfd.phosphorPrimary,
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            BeveledButton(
+              label = "CANCEL",
+              onClick = onDismiss,
+              modifier = Modifier.weight(1f).height(32.dp),
+            )
+            BeveledButton(
+              label = confirmLabel,
+              onClick = onConfirm,
+              highlighted = true,
+              modifier = Modifier.weight(1f).height(32.dp),
+            )
+          }
+        }
       }
     }
   }

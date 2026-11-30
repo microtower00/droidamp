@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -30,6 +32,7 @@ import com.droidamp.player.audio.audiophile.UsbDacAudioRouter
 import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.dsp.ReplayGainTagParser
+import com.droidamp.player.diagnostics.DroidAmpDiagnostics
 import com.droidamp.player.storage.AudioMetadataExtractor
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.ChannelMode
@@ -40,6 +43,8 @@ import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.RepeatMode
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.VisualizerMode
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +80,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private lateinit var crossfadeController: CrossfadeController
   private lateinit var forwardingPlayer: WinampForwardingPlayer
   private lateinit var usbDacRouter: UsbDacAudioRouter
+  private lateinit var playbackSessionStore: PlaybackSessionStore
   private var mediaSession: MediaSession? = null
 
   private val musicAudioAttributes: AudioAttributes =
@@ -114,12 +120,23 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private var incomingCrossfadeTargetTrack: AudioTrack? = null
   private var standbyParsedReplayGain: ReplayGainMetadata = ReplayGainMetadata.EMPTY
 
+  private val mainHandler = Handler(Looper.getMainLooper())
   private val serviceGateway = ServiceGatewayImpl()
+
+  private inline fun runOnMainThread(crossinline action: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      action()
+    } else {
+      mainHandler.post { action() }
+    }
+  }
 
   override fun onCreate() {
     super.onCreate()
+    DroidAmpDiagnostics.install(applicationContext)
     artworkExtractor = SystemArtworkExtractor(this)
     usbDacRouter = AndroidUsbDacAudioRouter(this)
+    playbackSessionStore = PlaybackSessionStore.create(applicationContext)
 
     chain0 = buildConfiguredDspChain(includeActiveReplayGain = true)
     chain1 = buildConfiguredDspChain(includeActiveReplayGain = false)
@@ -231,6 +248,9 @@ class DroidAmpPlaybackService : MediaSessionService() {
         .setChannelName(R.string.app_name)
         .setNotificationId(NOTIFICATION_ID)
         .build()
+        .apply {
+          setSmallIcon(R.drawable.ic_stat_droidamp)
+        }
     setMediaNotificationProvider(notificationProvider)
 
     val launchIntent =
@@ -249,6 +269,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
       MediaSession.Builder(this, forwardingPlayer)
         .setId(MEDIA_SESSION_ID)
         .setSessionActivity(sessionActivity)
+        .setCallback(DroidAmpMediaSessionCallback())
         .build()
     mediaSession = createdSession
     addSession(createdSession)
@@ -265,6 +286,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
     mediaSession
 
   override fun onTaskRemoved(rootIntent: Intent?) {
+    checkpointSessionPositionAsync()
     val player = activePlayer()
     if (!player.playWhenReady || player.mediaItemCount == 0) {
       stopSelf()
@@ -272,6 +294,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
   }
 
   override fun onDestroy() {
+    checkpointSessionPositionAsync()
     artworkJob?.cancel()
     cancelActiveCrossfade()
     if (::usbDacRouter.isInitialized) {
@@ -735,6 +758,60 @@ class DroidAmpPlaybackService : MediaSessionService() {
     }
   }
 
+  private fun checkpointSessionPositionAsync() {
+    if (!::playbackSessionStore.isInitialized || currentTracks.isEmpty()) return
+    val player = activePlayer()
+    val idx = player.currentMediaItemIndex
+    val track = currentTracks.getOrNull(idx) ?: return
+    val posMs = player.currentPosition.coerceAtLeast(0L)
+    val nowMs = System.currentTimeMillis()
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+      playbackSessionStore.updatePositionAndIndexIfMatching(
+        trackId = track.id,
+        currentIndex = idx,
+        positionMs = posMs,
+        savedAtEpochMs = nowMs,
+      )
+    }
+  }
+
+  private fun handlePlaybackResumption(): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+    val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+    serviceScope.launch {
+      try {
+        val saved = playbackSessionStore.load()?.sanitized()
+        if (saved == null || saved.queue.isEmpty()) {
+          future.setException(IllegalStateException("No saved playback queue"))
+          return@launch
+        }
+        currentTracks = saved.queue
+        currentMediaItems = saved.queue.map(::buildMediaItem)
+        val safeIdx = saved.currentIndex.coerceIn(0, saved.queue.lastIndex)
+        val safePos = saved.positionMs.coerceAtLeast(0L)
+        activePlayer().repeatMode = toMedia3RepeatMode(currentRepeatMode)
+        activePlayer().shuffleModeEnabled = false
+        refreshSystemMediaMetadata(saved.queue[safeIdx])
+        future.set(MediaSession.MediaItemsWithStartPosition(currentMediaItems, safeIdx, safePos))
+      } catch (t: Throwable) {
+        future.setException(t)
+      }
+    }
+    return future
+  }
+
+  private inner class DroidAmpMediaSessionCallback : MediaSession.Callback {
+    override fun onConnect(
+      session: MediaSession,
+      controller: MediaSession.ControllerInfo,
+    ): MediaSession.ConnectionResult = super.onConnect(session, controller)
+
+    override fun onPlaybackResumption(
+      mediaSession: MediaSession,
+      controller: MediaSession.ControllerInfo,
+      isForPlayback: Boolean,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = handlePlaybackResumption()
+  }
+
   private inner class WinampForwardingPlayer(
     initialDelegate: ExoPlayer,
   ) : ForwardingPlayer(initialDelegate) {
@@ -747,19 +824,19 @@ class DroidAmpPlaybackService : MediaSessionService() {
     fun swapDelegate(newDelegate: ExoPlayer) {
       val oldListeners = trackedListeners.toList()
       val prev = wrappedPlayer
+      if (prev === newDelegate) return
       for (listener in oldListeners) {
-        prev.removeListener(listener)
-        newDelegate.addListener(listener)
+        super.removeListener(listener)
       }
-      // ForwardingPlayer stores wrappedPlayer in a private field in Media3; update MediaSession via setPlayer
-      // if delegate reference must change.
-      if (prev !== newDelegate) {
-        val nextWrapper = WinampForwardingPlayer(newDelegate).also { wrapper ->
-          wrapper.overrideMetadata = this.overrideMetadata
-          wrapper.trackedListeners.addAll(oldListeners)
+      val nextWrapper = WinampForwardingPlayer(newDelegate).also { wrapper ->
+        wrapper.overrideMetadata = this.overrideMetadata
+      }
+      forwardingPlayer = nextWrapper
+      mediaSession?.setPlayer(nextWrapper)
+      for (listener in oldListeners) {
+        if (!nextWrapper.hasTrackedListener(listener)) {
+          nextWrapper.addListener(listener)
         }
-        forwardingPlayer = nextWrapper
-        mediaSession?.setPlayer(nextWrapper)
       }
     }
 
@@ -780,7 +857,22 @@ class DroidAmpPlaybackService : MediaSessionService() {
       super.removeListener(listener)
     }
 
+    fun hasTrackedListener(listener: Player.Listener): Boolean = listener in trackedListeners
+
     override fun getMediaMetadata(): MediaMetadata = overrideMetadata ?: super.getMediaMetadata()
+
+    override fun isCommandAvailable(command: @Player.Command Int): Boolean =
+      when (command) {
+        Player.COMMAND_PLAY_PAUSE,
+        Player.COMMAND_STOP,
+        Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        -> true
+        else -> super.isCommandAvailable(command)
+      }
 
     override fun getAvailableCommands(): Player.Commands =
       super.getAvailableCommands()
@@ -832,6 +924,27 @@ class DroidAmpPlaybackService : MediaSessionService() {
         listener.onRemoteSeekTo(positionMs)
       } else {
         super.seekTo(positionMs)
+      }
+    }
+
+    override fun seekTo(
+      mediaItemIndex: Int,
+      positionMs: Long,
+    ) {
+      val listener = gatewayListener
+      if (listener != null && mediaItemIndex == currentMediaItemIndex) {
+        listener.onRemoteSeekTo(positionMs)
+      } else {
+        cancelActiveCrossfade()
+        super.seekTo(mediaItemIndex, positionMs)
+        val track = this@DroidAmpPlaybackService.currentTracks.getOrNull(mediaItemIndex)
+        if (track != null) {
+          refreshSystemMediaMetadata(track)
+        }
+        listener?.onGaplessTrackChanged(mediaItemIndex, track?.id)
+        if (listener != null && positionMs > 0L) {
+          listener.onRemoteSeekTo(positionMs)
+        }
       }
     }
 
@@ -911,6 +1024,32 @@ class DroidAmpPlaybackService : MediaSessionService() {
       refreshSystemMediaMetadata(tracks[safeIdx])
     }
 
+    override fun restoreQueueAtPosition(
+      tracks: List<AudioTrack>,
+      startIndex: Int,
+      positionMs: Long,
+    ) {
+      cancelActiveCrossfade()
+      currentTracks = tracks
+      currentMediaItems = tracks.map(::buildMediaItem)
+      val player = activePlayer()
+
+      if (currentMediaItems.isEmpty()) {
+        player.stop()
+        player.clearMediaItems()
+        return
+      }
+
+      val safeIdx = startIndex.coerceIn(0, currentMediaItems.lastIndex)
+      val safePos = positionMs.coerceAtLeast(0L)
+      player.repeatMode = toMedia3RepeatMode(currentRepeatMode)
+      player.shuffleModeEnabled = false
+      player.setMediaItems(currentMediaItems, safeIdx, safePos)
+      player.prepare()
+      player.playWhenReady = false
+      refreshSystemMediaMetadata(tracks[safeIdx])
+    }
+
     override fun syncQueueWithoutInterrupting(
       tracks: List<AudioTrack>,
       currentIndex: Int,
@@ -987,6 +1126,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
     override fun pause() {
       cancelActiveCrossfade()
       activePlayer().pause()
+      checkpointSessionPositionAsync()
     }
 
     override fun stop() {
@@ -997,6 +1137,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
         player.seekTo(player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1), 0L)
       }
       player.stop()
+      checkpointSessionPositionAsync()
     }
 
     override fun seekTo(positionMs: Long) {
@@ -1115,15 +1256,19 @@ class DroidAmpPlaybackService : MediaSessionService() {
     }
 
     override fun setHandleAudioBecomingNoisy(enabled: Boolean) {
-      currentHandleAudioBecomingNoisy = enabled
-      player0.setHandleAudioBecomingNoisy(enabled)
-      player1.setHandleAudioBecomingNoisy(enabled)
+      runOnMainThread {
+        currentHandleAudioBecomingNoisy = enabled
+        player0.setHandleAudioBecomingNoisy(enabled)
+        player1.setHandleAudioBecomingNoisy(enabled)
+      }
     }
 
     override fun setLowLatencyAudioBuffer(enabled: Boolean) {
-      if (currentLowLatencyAudioBuffer == enabled) return
-      currentLowLatencyAudioBuffer = enabled
-      rebuildAudioDecksPreservingPlayback()
+      runOnMainThread {
+        if (currentLowLatencyAudioBuffer == enabled) return@runOnMainThread
+        currentLowLatencyAudioBuffer = enabled
+        rebuildAudioDecksPreservingPlayback()
+      }
     }
   }
 

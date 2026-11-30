@@ -1221,4 +1221,136 @@ class Media3AudioEngineControllerTest {
     controller.close()
     runCurrent()
   }
+
+  private class InMemorySessionBytes : com.droidamp.player.interop.ByteStoreGateway {
+    val map = LinkedHashMap<String, ByteArray>()
+    override fun readBytes(fileName: String): ByteArray? = map[fileName]
+    override fun writeBytes(fileName: String, bytes: ByteArray) { map[fileName] = bytes.copyOf() }
+    override fun delete(fileName: String) { map.remove(fileName) }
+  }
+
+  @Test
+  fun coldLaunchHydratesSavedSessionAtSavedPositionWithoutAutoPlaying() = runTest {
+    val storeFile = File(tempFolder.root, "session_hydrate.preferences_pb")
+    val prefsStore = createPreferencesStore(storeFile, backgroundScope)
+    val bytes = InMemorySessionBytes()
+    val sessionStore = PlaybackSessionStore(bytes, kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler))
+    val t1 = track("t1", durationMs = 180_000L)
+    val t2 = track("t2", durationMs = 200_000L)
+    sessionStore.save(
+      PlaybackSessionSnapshot(
+        queue = listOf(t2, t1),
+        unshuffledQueue = listOf(t1, t2),
+        currentIndex = 1,
+        positionMs = 47_500L,
+        savedAtEpochMs = 1000L,
+      ),
+    )
+
+    val gateway = FakeAudioEngineGateway()
+    val controller =
+      Media3AudioEngineController(
+        gateway = gateway,
+        preferencesStore = prefsStore,
+        scope = this,
+        sessionStore = sessionStore,
+      )
+    controller.awaitInitialHydration()
+    runCurrent()
+
+    val state = controller.playbackState.value
+    assertEquals(PlaybackStatus.PAUSED, state.status)
+    assertEquals(listOf(t2, t1), state.queue)
+    assertEquals(1, state.currentIndex)
+    assertEquals(47_500L, state.positionMs)
+    assertFalse(gateway.isPlaying)
+    assertEquals(47_500L, gateway.positionMs)
+
+    controller.play()
+    assertEquals(PlaybackStatus.PLAYING, controller.playbackState.value.status)
+    assertTrue(gateway.isPlaying)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun userQueueMutationBeforeHydrationPreventsStaleSessionOverwrite() = runTest {
+    val storeFile = File(tempFolder.root, "session_race.preferences_pb")
+    val prefsStore = createPreferencesStore(storeFile, backgroundScope)
+    val bytes = InMemorySessionBytes()
+    val sessionStore = PlaybackSessionStore(bytes, kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler))
+    val staleTrack = track("stale", durationMs = 180_000L)
+    val newTrack = track("fresh", durationMs = 200_000L)
+    sessionStore.save(
+      PlaybackSessionSnapshot(
+        queue = listOf(staleTrack),
+        unshuffledQueue = listOf(staleTrack),
+        currentIndex = 0,
+        positionMs = 30_000L,
+        savedAtEpochMs = 1000L,
+      ),
+    )
+
+    val gateway = FakeAudioEngineGateway()
+    val controller =
+      Media3AudioEngineController(
+        gateway = gateway,
+        preferencesStore = prefsStore,
+        scope = this,
+        sessionStore = sessionStore,
+      )
+    // User starts new track (e.g. Open With) BEFORE initial hydration executes
+    controller.replaceQueue(listOf(newTrack), startIndex = 0, autoPlay = true)
+    controller.awaitInitialHydration()
+    runCurrent()
+
+    assertEquals(listOf(newTrack), controller.playbackState.value.queue)
+    assertEquals(listOf(newTrack), sessionStore.load()?.queue)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun restoreQueueSnapshotRestoresQueueIndexPositionAndStatus() = runTest {
+    val storeFile = File(tempFolder.root, "session_undo.preferences_pb")
+    val prefsStore = createPreferencesStore(storeFile, backgroundScope)
+    val bytes = InMemorySessionBytes()
+    val sessionStore = PlaybackSessionStore(bytes, kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler))
+    val gateway = FakeAudioEngineGateway()
+    val controller =
+      Media3AudioEngineController(
+        gateway = gateway,
+        preferencesStore = prefsStore,
+        scope = this,
+        sessionStore = sessionStore,
+      )
+    controller.awaitInitialHydration()
+
+    val old1 = track("o1", durationMs = 200_000L)
+    val old2 = track("o2", durationMs = 210_000L)
+    val replacement = track("rep", durationMs = 150_000L)
+    controller.replaceQueue(listOf(replacement), startIndex = 0, autoPlay = true)
+
+    controller.restoreQueueSnapshot(
+      tracks = listOf(old1, old2),
+      unshuffledTracks = listOf(old1, old2),
+      currentIndex = 1,
+      positionMs = 63_000L,
+      targetStatus = PlaybackStatus.PAUSED,
+    )
+    runCurrent()
+
+    val restored = controller.playbackState.value
+    assertEquals(PlaybackStatus.PAUSED, restored.status)
+    assertEquals(listOf(old1, old2), restored.queue)
+    assertEquals(1, restored.currentIndex)
+    assertEquals(63_000L, restored.positionMs)
+    assertFalse(gateway.isPlaying)
+    assertEquals(1, gateway.currentIndex)
+
+    controller.close()
+    advanceUntilIdle()
+  }
 }

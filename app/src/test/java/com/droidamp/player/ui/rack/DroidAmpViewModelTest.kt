@@ -1088,10 +1088,106 @@ class DroidAmpViewModelTest {
     val notice = vm.skinRecoveryNotice.value as? com.droidamp.player.skin.SkinRecoveryNotice.WrongSlotFileDetected
     assertNotNull(notice)
     assertTrue(notice!!.detectedFormat is com.droidamp.player.interop.DetectedWinampFormat.WszSkin)
+    assertEquals(
+      com.droidamp.player.skin.ImportSlotKind.EQF_PRESET,
+      notice.attemptedSlot,
+    )
     vm.confirmWrongSlotRedirect(notice)
     advanceUntilIdle()
     assertEquals("amber_pack.wsz", skinRepo.lastImportedBytesName)
     org.junit.Assert.assertNull(vm.skinRecoveryNotice.value)
+  }
+
+  @Test
+  fun queueUndoRestoresPreviousQueueIndexPositionAcrossClearCropLibraryAndExternalOpen() = runTest {
+    val engine = FakeAudioEngineController(backgroundScope, enableSimulationTicker = false)
+    val repo = FakeMusicSourceRepository(startLinked = true)
+    val vm = DroidAmpViewModel(audioEngine = engine, musicRepository = repo)
+    advanceUntilIdle()
+
+    val original = FakeMusicSourceRepository.DAFT_PUNK_TRACKS
+    engine.replaceQueue(original, startIndex = 1, autoPlay = true)
+    engine.seekTo(42_000L)
+    engine.pause()
+
+    // 1. CLEAR QUEUE emits Undo banner and restores exact index/position/status
+    vm.confirmClearQueue()
+    assertTrue(vm.playbackState.value.queue.isEmpty())
+    val clearUndo = vm.uiState.value.queueUndoBanner
+    assertNotNull(clearUndo)
+    vm.undoLastQueueAction()
+    org.junit.Assert.assertNull(vm.uiState.value.queueUndoBanner)
+    assertEquals(original, vm.playbackState.value.queue)
+    assertEquals(1, vm.playbackState.value.currentIndex)
+    assertEquals(42_000L, vm.playbackState.value.positionMs)
+
+    // 2. CROP SELECTED emits Undo banner and restores cropped tracks
+    vm.onPlaylistTrackClick(0)
+    vm.cropSelectedPlaylistTracks()
+    assertEquals(1, vm.playbackState.value.queue.size)
+    assertNotNull(vm.uiState.value.queueUndoBanner)
+    vm.undoLastQueueAction()
+    assertEquals(original, vm.playbackState.value.queue)
+    assertEquals(1, vm.playbackState.value.currentIndex)
+
+    // 3. Library inline play replaces & emits Undo banner
+    val singleTrack = FakeMusicSourceRepository.SYNTHWAVE_TRACKS.first()
+    vm.playSingleLibraryTrack(singleTrack)
+    assertEquals(listOf(singleTrack), vm.playbackState.value.queue)
+    assertNotNull(vm.uiState.value.queueUndoBanner)
+    vm.undoLastQueueAction()
+    assertEquals(original, vm.playbackState.value.queue)
+
+    // 4. External ACTION_VIEW audio replaces & emits Undo banner
+    val extTrack = singleTrack.copy(id = "external:content://123", fileName = "ext.flac")
+    vm.openExternalAudioTrack(extTrack)
+    assertEquals(listOf(extTrack), vm.playbackState.value.queue)
+    assertNotNull(vm.uiState.value.queueUndoBanner)
+    vm.undoLastQueueAction()
+    assertEquals(original, vm.playbackState.value.queue)
+  }
+
+  @Test
+  fun handleIncomingFileRoutesWszEqfPlaylistAndRejectsUnsupported() = runTest {
+    val engine = FakeAudioEngineController(backgroundScope, enableSimulationTicker = false)
+    val repo = FakeMusicSourceRepository(startLinked = true)
+    val skinRepo = RecordingSkinRepository()
+    val eqfCodec = com.droidamp.player.interop.BinaryEqfCodec()
+    val playlistCodec = com.droidamp.player.interop.WinampPlaylistCodec()
+    val vm =
+      DroidAmpViewModel(
+        audioEngine = engine,
+        musicRepository = repo,
+        skinRepository = skinRepo,
+        eqfCodec = eqfCodec,
+        playlistCodec = playlistCodec,
+      )
+    advanceUntilIdle()
+
+    // 1. .wsz skin import
+    vm.handleIncomingFile("retro.wsz", buildMinimalValidWszZip())
+    advanceUntilIdle()
+    assertEquals("retro.wsz", skinRepo.lastImportedBytesName)
+    assertTrue(vm.uiState.value.statusBanner.orEmpty().contains("IMPORTED SKIN"))
+
+    // 2. .eqf preset import
+    val eqfBytes = eqfCodec.encodeSingleEqf(ClassicWinampPresets.ROCK)
+    vm.handleIncomingFile("rock.eqf", eqfBytes)
+    advanceUntilIdle()
+    assertTrue(vm.playbackState.value.equalizer.enabled)
+
+    // 3. .m3u8 playlist import with Undo
+    engine.replaceQueue(FakeMusicSourceRepository.SYNTHWAVE_TRACKS, startIndex = 0, autoPlay = false)
+    val m3uBytes =
+      playlistCodec.encodeM3u8(FakeMusicSourceRepository.DAFT_PUNK_TRACKS.take(2)).toByteArray(Charsets.UTF_8)
+    vm.handleIncomingFile("daft.m3u8", m3uBytes)
+    advanceUntilIdle()
+    assertEquals(2, vm.playbackState.value.queue.size)
+    assertNotNull(vm.uiState.value.queueUndoBanner)
+
+    // 4. Unsupported bytes
+    vm.handleIncomingFile("random.bin", byteArrayOf(0, 1, 2, 3, 4))
+    assertTrue(vm.uiState.value.statusBanner.orEmpty().contains("UNSUPPORTED FILE"))
   }
 
   private fun buildMinimalValidWszZip(): ByteArray {

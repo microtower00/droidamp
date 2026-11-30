@@ -272,7 +272,7 @@ class DocumentFileSafTreeGateway(
   }
 }
 
-class SafMusicSourceRepository(
+class SafMusicSourceRepository @JvmOverloads constructor(
   private val gateway: SafTreeGateway,
   private val preferencesStore: StoragePreferencesStore,
   private val metadataExtractor: AudioMetadataExtractor,

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -1092,7 +1093,7 @@ class Tier1StorageUiTest {
       driver.linkFakeSafRoot()
 
       composeRule.onNodeWithText("DROIDAMP LIBRARY ▼").assertIsDisplayed()
-      composeRule.onNodeWithText("MUSIC").assertIsDisplayed()
+      composeRule.onNodeWithText("LIBRARY / MUSIC").assertIsDisplayed()
       DroidAmpSelectors.libraryFolderRow(composeRule, "Electronic").assertIsDisplayed()
       DroidAmpSelectors.libraryFolderRow(composeRule, "Synthwave").assertIsDisplayed()
       DroidAmpSelectors.libraryFolderRow(composeRule, "FLAC Demos").assertIsDisplayed()
@@ -1106,7 +1107,7 @@ class Tier1StorageUiTest {
 
       DroidAmpSelectors.libraryFolderRow(composeRule, "Electronic").performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("MUSIC / ELECTRONIC").assertIsDisplayed()
+      composeRule.onNodeWithText("LIBRARY / MUSIC / ELECTRONIC").assertIsDisplayed()
       DroidAmpSelectors.libraryParentFolderRow(composeRule).assertIsDisplayed()
       DroidAmpSelectors.libraryTrackRow(
         composeRule,
@@ -1115,7 +1116,7 @@ class Tier1StorageUiTest {
 
       DroidAmpSelectors.libraryParentFolderRow(composeRule).performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("MUSIC").assertIsDisplayed()
+      composeRule.onNodeWithText("LIBRARY / MUSIC").assertIsDisplayed()
     }
   }
 
@@ -1132,6 +1133,8 @@ class Tier1StorageUiTest {
       assertEquals("trk-llama", driver.engine.playbackState.value.currentTrack?.id)
 
       driver.ensureSheetExpanded(SheetMode.LIBRARY)
+      DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+      composeRule.waitForIdle()
       DroidAmpSelectors.libraryFolderRow(composeRule, "Electronic").performClick()
       composeRule.waitForIdle()
 
@@ -1145,9 +1148,10 @@ class Tier1StorageUiTest {
       assertEquals("trk-llama", driver.engine.playbackState.value.currentTrack?.id)
       assertEquals(PlaybackStatus.PLAYING, driver.engine.playbackState.value.status)
 
-      // Tapping again deselects back to ▶ PLAY
+      // Tapping again deselects and hides contextual selection bar
       DroidAmpSelectors.singleTapNode(composeRule, chemRow)
-      composeRule.onNodeWithText("▶ PLAY").assertIsDisplayed()
+      assertTrue(driver.viewModel.uiState.value.selectedLibraryTrackIds.isEmpty())
+      assertTrue(composeRule.onAllNodes(hasText("▶ PLAY", substring = true)).fetchSemanticsNodes().isEmpty())
       assertEquals("trk-llama", driver.engine.playbackState.value.currentTrack?.id)
     }
   }
@@ -1161,6 +1165,8 @@ class Tier1StorageUiTest {
       autoPlay = true,
     ).use { driver ->
       driver.ensureSheetExpanded(SheetMode.LIBRARY)
+      DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+      composeRule.waitForIdle()
       DroidAmpSelectors.libraryFolderRow(composeRule, "Electronic").performClick()
       composeRule.waitForIdle()
 
@@ -1182,7 +1188,8 @@ class Tier1StorageUiTest {
       DroidAmpSelectors.libraryPrimaryQueueButton(composeRule).performClick()
       composeRule.waitForIdle()
       composeRule.onNodeWithText("DROIDAMP LIBRARY ▼").assertIsDisplayed()
-      composeRule.onNodeWithText("▶ PLAY").assertIsDisplayed()
+      assertTrue(driver.viewModel.uiState.value.selectedLibraryTrackIds.isEmpty())
+      assertTrue(composeRule.onAllNodes(hasText("▶ PLAY", substring = true)).fetchSemanticsNodes().isEmpty())
       assertEquals(3, driver.engine.playbackState.value.queue.size)
 
       // Inline [▶] replace-plays and switches to PLAYLIST
@@ -1191,18 +1198,20 @@ class Tier1StorageUiTest {
         "The Chemical Brothers - Block Rockin' Beats",
       ).performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
       assertEquals(listOf("trk-chem"), driver.engine.playbackState.value.queue.map { it.id })
       assertEquals(PlaybackStatus.PLAYING, driver.engine.playbackState.value.status)
 
-      // Return to LIBRARY and double-tap a track -> replace-plays and switches to PLAYLIST
+      // Return to LIBRARY and select + [▶ PLAY (1)] a track -> replace-plays and switches to PLAYLIST (ADR-024)
       DroidAmpSelectors.playlistLibButton(composeRule).performClick()
       composeRule.waitForIdle()
-      DroidAmpSelectors.doubleTapNode(
+      DroidAmpSelectors.singleTapNode(
+        composeRule,
         DroidAmpSelectors.libraryTrackRow(composeRule, "The Prodigy - Breathe"),
       )
+      DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
       assertEquals(listOf("trk-prodigy"), driver.engine.playbackState.value.queue.map { it.id })
       assertEquals(PlaybackStatus.PLAYING, driver.engine.playbackState.value.status)
     }
@@ -1221,21 +1230,24 @@ class Tier1StorageUiTest {
       // Play saved playlist -> switches to PLAYLIST
       DroidAmpSelectors.libraryPlaylistPlayButton(composeRule, "m3u8", "late_night_drive").performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
       assertEquals(5, driver.engine.playbackState.value.queue.size)
 
       // Collapse & expand remembers PLAYLIST
       driver.collapseSheetByTitleTap()
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▲").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)).assertIsDisplayed()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
       assertFalse(driver.viewModel.uiState.value.isSheetExpanded)
       driver.expandSheetByTitleTap()
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
 
       // Switch to LIBRARY, collapse & expand remembers LIBRARY
       DroidAmpSelectors.playlistLibButton(composeRule).performClick()
@@ -1244,7 +1256,10 @@ class Tier1StorageUiTest {
       composeRule.onNodeWithText("DROIDAMP LIBRARY ▲").assertIsDisplayed()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1258,7 +1273,10 @@ class Tier1StorageUiTest {
       driver.collapseSheetByTitleTap()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1399,14 +1417,16 @@ class Tier1StorageUiTest {
         driver.engine.playbackState.value.queue.map { it.id },
       )
 
-      // CLEAR LIST
+      // CLEAR QUEUE (with confirmation dialog)
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistRemButton(composeRule),
         "REMOVE",
-        "CLEAR LIST",
+        "CLEAR QUEUE",
       )
+      composeRule.onNode(hasText("CLEAR") and hasClickAction()).performClick()
+      composeRule.waitForIdle()
       assertTrue(driver.engine.playbackState.value.queue.isEmpty())
-      composeRule.onNodeWithText("PLAYLIST EMPTY — TAP [LIB] TO ADD TRACKS").assertIsDisplayed()
+      composeRule.onNodeWithText("QUEUE EMPTY — SWIPE OR TAP LIBRARY").assertIsDisplayed()
     }
   }
 
@@ -1446,11 +1466,11 @@ class Tier1StorageUiTest {
       assertEquals(listOf("sort-4", "sort-2", "sort-3", "sort-1"), afterFileSort.map { it.id })
       assertEquals(playingTrackId, driver.engine.playbackState.value.currentTrack?.id)
 
-      // REVERSE LIST
+      // REVERSE QUEUE
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistMiscButton(composeRule),
         "MISC OPTS",
-        "REVERSE LIST",
+        "REVERSE QUEUE",
       )
       assertEquals(
         listOf("sort-1", "sort-3", "sort-2", "sort-4"),
@@ -1480,16 +1500,18 @@ class Tier1StorageUiTest {
     ).use { driver ->
       driver.ensureSheetExpanded(SheetMode.PLAYLIST)
 
-      // SAVE .M3U8 dismisses popup, preserves queue, shows non-empty status banner
+      // SAVE AS PLAYLIST... opens SavePlaylistDialog, saves cleanly, preserves queue, shows non-empty status banner
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistListButton(composeRule),
         "LIST OPTS",
-        "SAVE .M3U8",
+        "SAVE AS PLAYLIST...",
       )
+      composeRule.onNode(hasText("SAVE") and hasClickAction()).performClick()
+      composeRule.waitUntil(3_000L) { !driver.viewModel.uiState.value.statusBanner.isNullOrBlank() }
       assertEquals(3, driver.engine.playbackState.value.queue.size)
       val banner = driver.viewModel.uiState.value.statusBanner
-      assertNotNull("Expected non-null statusBanner after SAVE .M3U8", banner)
-      assertTrue("Expected non-blank statusBanner after SAVE .M3U8", banner!!.isNotBlank())
+      assertNotNull("Expected non-null statusBanner after SAVE AS PLAYLIST...", banner)
+      assertTrue("Expected non-blank statusBanner after SAVE AS PLAYLIST...", banner!!.isNotBlank())
 
       // LOAD PLAYLIST jumps directly to LIBRARY -> PLAYLISTS
       driver.clickPlaylistMenuAction(
@@ -1501,14 +1523,16 @@ class Tier1StorageUiTest {
       assertEquals(LibraryTab.PLAYLISTS, driver.viewModel.uiState.value.libraryTab)
       DroidAmpSelectors.libraryPlaylistRow(composeRule, "m3u8", "late_night_drive").assertIsDisplayed()
 
-      // Switch back to PLAYLIST and invoke NEW LIST
+      // Switch back to PLAYLIST and invoke NEW QUEUE
       DroidAmpSelectors.libraryPlButton(composeRule).performClick()
       composeRule.waitForIdle()
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistListButton(composeRule),
         "LIST OPTS",
-        "NEW LIST",
+        "NEW QUEUE",
       )
+      composeRule.onNode(hasText("CLEAR") and hasClickAction()).performClick()
+      composeRule.waitForIdle()
       assertTrue(driver.engine.playbackState.value.queue.isEmpty())
       assertEquals(PlaybackStatus.STOPPED, driver.engine.playbackState.value.status)
     }
@@ -1604,7 +1628,10 @@ class Tier1StorageUiTest {
       DroidAmpSelectors.peekingSheetTitleBar(composeRule).assertIsDisplayed()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1629,22 +1656,25 @@ class Tier1StorageMainActivityTest {
     val driver = E2eRackDriver.fromMainActivity(activityRule)
     driver.waitForIdle()
 
-    activityRule.onNodeWithText("DROIDAMP PLAYLIST ▲").assertIsDisplayed()
+    activityRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)).assertIsDisplayed()
     DroidAmpSelectors.emptyFolderTitlePeeking(activityRule).assertIsDisplayed()
-    activityRule.onNodeWithText("TAP TO LINK YOUR MUSIC FOLDER (SAF)").assertIsDisplayed()
+    activityRule.onNodeWithText("TAP TO CHOOSE YOUR MUSIC FOLDER").assertIsDisplayed()
 
     driver.expandSheetByTitleTap()
-    activityRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+    activityRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
     DroidAmpSelectors.selectMusicFolderButton(activityRule)
       .assertIsDisplayed()
       .assertHasClickAction()
       .assertIsEnabled()
 
-    // Collapse and press Deck Eject (⏏) -> LIBRARY with disabled ▶ PLAY / + QUEUE
+    // Collapse and press Deck Eject (⏏) -> LIBRARY
     driver.collapseSheetByTitleTap()
     assertTrue(
       activityRule
-        .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+        .onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP LIBRARY ▼"),
+        )
         .fetchSemanticsNodes()
         .isEmpty(),
     )
@@ -1652,8 +1682,16 @@ class Tier1StorageMainActivityTest {
     activityRule.onNodeWithText("DROIDAMP LIBRARY ▼").assertIsDisplayed()
     DroidAmpSelectors.libraryFoldersTab(activityRule).assertIsDisplayed()
     DroidAmpSelectors.libraryPlaylistsTab(activityRule).assertIsDisplayed()
-    DroidAmpSelectors.libraryPrimaryPlayButton(activityRule).assertIsNotEnabled()
-    DroidAmpSelectors.libraryPrimaryQueueButton(activityRule).assertIsNotEnabled()
+    DroidAmpSelectors.libraryFoldersTab(activityRule).performClick()
+    activityRule.waitForIdle()
+    DroidAmpSelectors.emptyFolderTitleExpanded(activityRule).assertIsDisplayed()
+    DroidAmpSelectors.selectMusicFolderButton(activityRule).assertIsDisplayed().assertIsEnabled()
+    assertTrue(
+      activityRule
+        .onAllNodes(hasText("▶ PLAY", substring = true) or hasText("+ QUEUE", substring = true))
+        .fetchSemanticsNodes()
+        .isEmpty(),
+    )
   }
 
   @Test // T1-F20-5

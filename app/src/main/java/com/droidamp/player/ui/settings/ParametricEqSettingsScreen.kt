@@ -18,7 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -65,6 +68,8 @@ fun ParametricEqSettingsScreen(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  var pendingDeleteProfile by remember { mutableStateOf<PeqProfile?>(null) }
+  var pendingUnbindDevice by remember { mutableStateOf<DeviceAudioBinding?>(null) }
 
   SettingsSubScreenScaffold(
     title = "PARAMETRIC EQ (${parametricEqState.bands.size}/${PeqProfile.MAX_BANDS})",
@@ -205,7 +210,7 @@ fun ParametricEqSettingsScreen(
               )
               BeveledButton(
                 label = "DEL",
-                onClick = { onDeleteProfile(profile.id) },
+                onClick = { pendingDeleteProfile = profile },
                 modifier = Modifier.height(26.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
               )
@@ -274,7 +279,7 @@ fun ParametricEqSettingsScreen(
               }
               BeveledButton(
                 label = "UNBIND",
-                onClick = { onDeleteDeviceBinding(binding.deviceKey) },
+                onClick = { pendingUnbindDevice = binding },
                 modifier = Modifier.height(26.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
               )
@@ -423,6 +428,34 @@ fun ParametricEqSettingsScreen(
         }
       }
     }
+  }
+
+  pendingDeleteProfile?.let { profile ->
+    SettingsConfirmDialog(
+      title = "DELETE PEQ PROFILE?",
+      headline = profile.name.uppercase(),
+      detail = "Delete saved Parametric EQ profile \"${profile.name}\" and unbind it from any output devices?",
+      confirmLabel = "DELETE",
+      onConfirm = {
+        pendingDeleteProfile = null
+        onDeleteProfile(profile.id)
+      },
+      onDismiss = { pendingDeleteProfile = null },
+    )
+  }
+
+  pendingUnbindDevice?.let { binding ->
+    SettingsConfirmDialog(
+      title = "UNBIND OUTPUT DEVICE?",
+      headline = binding.deviceDisplayName.uppercase(),
+      detail = "Remove automatic PEQ/BS2B binding for \"${binding.deviceDisplayName}\"?",
+      confirmLabel = "UNBIND",
+      onConfirm = {
+        pendingUnbindDevice = null
+        onDeleteDeviceBinding(binding.deviceKey)
+      },
+      onDismiss = { pendingUnbindDevice = null },
+    )
   }
 }
 

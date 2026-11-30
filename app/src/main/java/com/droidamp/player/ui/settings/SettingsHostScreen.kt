@@ -20,6 +20,7 @@ import com.droidamp.player.audio.audiophile.PeqBand
 import com.droidamp.player.audio.audiophile.PeqProfile
 import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.service.AudioOutputDeviceInfo
+import com.droidamp.player.diagnostics.DiagnosticRuntimeSummary
 import com.droidamp.player.domain.contract.AutoEqRule
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.Bs2bPreset
@@ -128,6 +129,8 @@ fun SettingsHostScreen(
   onBindCurrentDevice: () -> Unit = {},
   onDeleteDeviceBinding: (String) -> Unit = {},
   onRefreshSkins: () -> Unit = {},
+  diagnosticRuntimeSummary: DiagnosticRuntimeSummary? = null,
+  onDiagnosticFeedback: (String) -> Unit = {},
 ) {
   val motionLab = LocalMotionLab.current
 
@@ -291,6 +294,8 @@ fun SettingsHostScreen(
         AboutDroidAmpScreen(
           onBack = onBack,
           modifier = modifier,
+          diagnosticRuntimeSummary = diagnosticRuntimeSummary,
+          onDiagnosticFeedback = onDiagnosticFeedback,
         )
     }
   }

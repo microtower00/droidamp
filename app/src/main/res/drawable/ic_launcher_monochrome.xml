@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cutout gunmetal chassis housing with recessed VFD window -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M26,29c-1.1,0 -2,0.9 -2,2v46c0,1.1 0.9,2 2,2h56c1.1,0 2,-0.9 2,-2V31c0,-1.1 -0.9,-2 -2,-2H26zM29,33h50v4H29V33zM28.5,40h51v30h-51V40zM29,72.5h9.5v4H29V72.5zM39.6,72.5h9.5v4h-9.5V72.5zM50.2,72.5h9.5v4h-9.5V72.5zM60.8,72.5h9.5v4h-9.5V72.5zM71.4,72.5h7.6v4h-7.6V72.5z" />
+    <!-- 7 Spectrum Analyzer Bars + Peak Caps inside VFD window -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M31.5,56.5h4.4v10.5h-4.4zM31.5,53.5h4.4v1.8h-4.4zM38.0,49.5h4.4v17.5h-4.4zM38.0,46.5h4.4v1.8h-4.4zM44.5,44.0h4.4v23.0h-4.4zM44.5,41.5h4.4v1.5h-4.4zM51.0,47.5h4.4v19.5h-4.4zM51.0,45.0h4.4v1.5h-4.4zM57.5,53.0h4.4v14.0h-4.4zM57.5,50.2h4.4v1.6h-4.4zM64.0,45.5h4.4v21.5h-4.4zM64.0,42.8h4.4v1.6h-4.4zM70.5,58.5h4.4v8.5h-4.4zM70.5,55.5h4.4v1.8h-4.4z" />
+</vector>

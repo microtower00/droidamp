@@ -421,6 +421,8 @@ fun MainDeckPanel(
               trackStyle = SliderTrackStyle.INTENSITY_RAMP,
               height = sliderHeight,
               thumbWidth = 16.dp,
+              contentDescription = "Volume",
+              stateDescriptionText = "${playbackState.volumePercent} percent",
             )
           }
 
@@ -461,6 +463,13 @@ fun MainDeckPanel(
               height = sliderHeight,
               thumbWidth = 14.dp,
               centerDetentHaptic = true,
+              contentDescription = "Stereo balance",
+              stateDescriptionText =
+                when {
+                  playbackState.balance == 0 -> "Center"
+                  playbackState.balance < 0 -> "${(-playbackState.balance * 100 / 127)} percent left"
+                  else -> "${(playbackState.balance * 100 / 127)} percent right"
+                },
             )
           }
         }
@@ -489,6 +498,9 @@ fun MainDeckPanel(
           trackStyle = SliderTrackStyle.SEEKBAR,
           height = 22.dp,
           thumbWidth = 24.dp,
+          contentDescription = "Playback position",
+          stateDescriptionText =
+            "${formatWinampDuration(if (isDraggingSeek) (seekPreviewNorm * durationMs).toLong() else playbackState.positionMs)} of ${formatWinampDuration(playbackState.durationMs)}",
         )
 
         // Row 3: Classic Carved-Glyph Transport Buttons (|< ▶ ❚❚ ■ >| ⏏)

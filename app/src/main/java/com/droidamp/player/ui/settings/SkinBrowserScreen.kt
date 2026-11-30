@@ -21,6 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -62,6 +65,7 @@ fun AppearanceSkinSelectorContent(
   modifier: Modifier = Modifier,
 ) {
   val rows = buildSkinGridRows(availableSkins)
+  var pendingDeleteSkin by remember { mutableStateOf<SkinEntry?>(null) }
 
   Column(
     modifier = modifier.fillMaxWidth(),
@@ -74,7 +78,7 @@ fun AppearanceSkinSelectorContent(
         activeSkinId = activeSkinId,
         onSelectSkin = onSelectSkin,
         onImportSkinClick = onImportSkinClick,
-        onDeleteImportedSkin = onDeleteImportedSkin,
+        onDeleteImportedSkin = { entry -> pendingDeleteSkin = entry },
       )
     }
 
@@ -88,6 +92,20 @@ fun AppearanceSkinSelectorContent(
     SkinAutoContrastSettingRow(
       selected = skinSettings.autoContrastGuard,
       onSelect = onSetAutoContrastGuard,
+    )
+  }
+
+  pendingDeleteSkin?.let { entry ->
+    SettingsConfirmDialog(
+      title = "DELETE SKIN?",
+      headline = entry.displayName.uppercase(),
+      detail = "Remove \"${entry.displayName}\" from DroidAmp's imported skins? Files outside DroidAmp are untouched.",
+      confirmLabel = "DELETE",
+      onConfirm = {
+        pendingDeleteSkin = null
+        onDeleteImportedSkin(entry)
+      },
+      onDismiss = { pendingDeleteSkin = null },
     )
   }
 }
@@ -106,6 +124,7 @@ fun SkinBrowserScreen(
   modifier: Modifier = Modifier,
 ) {
   val rows = buildSkinGridRows(availableSkins)
+  var pendingDeleteSkin by remember { mutableStateOf<SkinEntry?>(null) }
 
   SettingsSubScreenScaffold(
     title = "SKINS",
@@ -139,7 +158,7 @@ fun SkinBrowserScreen(
           activeSkinId = activeSkinId,
           onSelectSkin = onSelectSkin,
           onImportSkinClick = onImportSkinClick,
-          onDeleteImportedSkin = onDeleteImportedSkin,
+          onDeleteImportedSkin = { entry -> pendingDeleteSkin = entry },
         )
       }
 
@@ -165,6 +184,20 @@ fun SkinBrowserScreen(
         }
       }
     }
+  }
+
+  pendingDeleteSkin?.let { entry ->
+    SettingsConfirmDialog(
+      title = "DELETE SKIN?",
+      headline = entry.displayName.uppercase(),
+      detail = "Remove \"${entry.displayName}\" from DroidAmp's imported skins? Files outside DroidAmp are untouched.",
+      confirmLabel = "DELETE",
+      onConfirm = {
+        pendingDeleteSkin = null
+        onDeleteImportedSkin(entry)
+      },
+      onDismiss = { pendingDeleteSkin = null },
+    )
   }
 }
 

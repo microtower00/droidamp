@@ -698,39 +698,61 @@ class Tier1DspAudioTest {
 
   @Test // T1-F11-2
   fun volume_coldLaunchResetTo204AppliesWhenStopped() {
+    val classicResetPrefs =
+      com.droidamp.player.storage.AppPreferences(
+        startupVolumeMode = com.droidamp.player.storage.StartupVolumeMode.CLASSIC_80_PERCENT,
+      )
     E2eRackDriver.launchIsolatedRack(
       rule = composeRule,
       initialVolume = 40,
       autoPlay = false,
+      appPreferences = classicResetPrefs,
     ).use { driver ->
       // DroidAmpViewModel.init already ran applyColdLaunchVolumeResetIfStopped(204) on STOPPED engine
       assertEquals(204, driver.engine.playbackState.value.volume)
 
       // Also verify fresh DroidAmpViewModel creation resets STOPPED engine volume to 204
       driver.engine.setVolume(40)
-      DroidAmpViewModel(audioEngine = driver.engine, musicRepository = driver.repository)
+      DroidAmpViewModel(
+        audioEngine = driver.engine,
+        musicRepository = driver.repository,
+        appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+      )
       assertEquals(204, driver.engine.playbackState.value.volume)
     }
   }
 
   @Test // T1-F11-3
   fun volume_coldLaunchPreservesVolumeWhenPlayingOrPaused() {
+    val classicResetPrefs =
+      com.droidamp.player.storage.AppPreferences(
+        startupVolumeMode = com.droidamp.player.storage.StartupVolumeMode.CLASSIC_80_PERCENT,
+      )
     E2eRackDriver.launchIsolatedRack(
       rule = composeRule,
       initialQueue = sampleTracks(1),
       autoPlay = true,
       initialVolume = 35,
+      appPreferences = classicResetPrefs,
     ).use { driver ->
       assertEquals(PlaybackStatus.PLAYING, driver.engine.playbackState.value.status)
       assertEquals(35, driver.engine.playbackState.value.volume)
 
-      DroidAmpViewModel(audioEngine = driver.engine, musicRepository = driver.repository)
+      DroidAmpViewModel(
+        audioEngine = driver.engine,
+        musicRepository = driver.repository,
+        appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+      )
       assertEquals("Cold-launch VM must preserve volume while PLAYING", 35, driver.engine.playbackState.value.volume)
 
       driver.clickPauseOnDeck()
       assertEquals(PlaybackStatus.PAUSED, driver.engine.playbackState.value.status)
 
-      DroidAmpViewModel(audioEngine = driver.engine, musicRepository = driver.repository)
+      DroidAmpViewModel(
+        audioEngine = driver.engine,
+        musicRepository = driver.repository,
+        appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+      )
       assertEquals("Cold-launch VM must preserve volume while PAUSED", 35, driver.engine.playbackState.value.volume)
     }
   }
@@ -1167,6 +1189,7 @@ class Tier1DspAudioTest {
       assertEquals(RepeatMode.ALL, driver.engine.playbackState.value.repeatMode)
 
       driver.expandSheetByTitleTap()
+      DroidAmpSelectors.expandedSheetTitleBar(composeRule).assertIsDisplayed()
       composeRule.onNodeWithText("DROIDAMP LIBRARY ▼").assertIsDisplayed()
       driver.collapseSheetByTitleTap()
       composeRule.onNodeWithText("REP:ALL").assertIsDisplayed()
@@ -1229,7 +1252,7 @@ class Tier1DspMainActivityTest {
 
     DroidAmpSelectors.eqPreampLabel(activityRule).assertIsDisplayed()
     activityRule.onNodeWithText("+12").assertIsDisplayed()
-    activityRule.onNodeWithText("0DB").assertIsDisplayed()
+    activityRule.onNodeWithText("0 DB").assertIsDisplayed()
     activityRule.onNodeWithText("-12").assertIsDisplayed()
     for (idx in 0 until WinampEqSpec.BAND_COUNT) {
       DroidAmpSelectors.eqBandLabel(activityRule, idx).assertIsDisplayed()
@@ -1246,8 +1269,15 @@ class Tier1DspMainActivityTest {
     val driver = E2eRackDriver.fromMainActivity(activityRule)
     driver.waitForIdle()
 
+    val snap = DeviceManifestVerifier.queryAudioDeviceSnapshot(activityRule.activity)
+    val max = snap.musicStreamMaxVolume.coerceAtLeast(1)
+    val syncedVol = ((snap.musicStreamVolume.coerceIn(0, max).toFloat() / max.toFloat()) * PlaybackState.MAX_VOLUME + 0.5f)
+      .toInt()
+      .coerceIn(PlaybackState.MIN_VOLUME, PlaybackState.MAX_VOLUME)
+    val expectedPercent = PlaybackState(volume = syncedVol).volumePercent
+
     DroidAmpSelectors.volumeLabel(activityRule).assertIsDisplayed()
-    activityRule.onNodeWithText("80%").assertIsDisplayed()
+    activityRule.onNodeWithText("${expectedPercent}%").assertIsDisplayed()
     assertEquals(204, PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME)
     assertEquals(80, PlaybackState().volumePercent)
   }
@@ -1272,7 +1302,14 @@ class Tier1DspMainActivityTest {
     val driver = E2eRackDriver.fromMainActivity(activityRule)
     driver.waitForIdle()
 
-    activityRule.onNodeWithText("80%").assertIsDisplayed()
+    val snap = DeviceManifestVerifier.queryAudioDeviceSnapshot(activityRule.activity)
+    val max = snap.musicStreamMaxVolume.coerceAtLeast(1)
+    val syncedVol = ((snap.musicStreamVolume.coerceIn(0, max).toFloat() / max.toFloat()) * PlaybackState.MAX_VOLUME + 0.5f)
+      .toInt()
+      .coerceIn(PlaybackState.MIN_VOLUME, PlaybackState.MAX_VOLUME)
+    val expectedPercent = PlaybackState(volume = syncedVol).volumePercent
+
+    activityRule.onNodeWithText("${expectedPercent}%").assertIsDisplayed()
     activityRule.onNodeWithText("CTR").assertIsDisplayed()
     DroidAmpSelectors.clockWithTime(activityRule, "00:00").assertIsDisplayed()
     DroidAmpSelectors.visualizerWithMode(activityRule, "SPECTRUM").assertIsDisplayed()

@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -783,11 +784,14 @@ class Tier3PairwiseCombinationsTest {
     channels: Int = 1,
     configureAndFlush: Boolean = true,
   ): ShortArray {
+    var outputFormat = AudioProcessor.AudioFormat(sampleRateHz, channels, C.ENCODING_PCM_16BIT)
     if (configureAndFlush) {
-      val fmt = AudioProcessor.AudioFormat(sampleRateHz, channels, C.ENCODING_PCM_16BIT)
       processors.forEach { p ->
-        p.configure(fmt)
+        val outFmt = p.configure(outputFormat)
         p.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        if (p.isActive && outFmt != AudioProcessor.AudioFormat.NOT_SET) {
+          outputFormat = outFmt
+        }
       }
     }
     val chunkSamples = 512 * channels
@@ -811,8 +815,15 @@ class Tier3PairwiseCombinationsTest {
         currentBuf = next
       }
 
-      while (currentBuf.remaining() >= 2) {
-        out.add(currentBuf.getShort())
+      if (outputFormat.encoding == C.ENCODING_PCM_FLOAT) {
+        while (currentBuf.remaining() >= 4) {
+          val f = currentBuf.getFloat().coerceIn(-1f, 1f)
+          out.add((f * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+        }
+      } else {
+        while (currentBuf.remaining() >= 2) {
+          out.add(currentBuf.getShort())
+        }
       }
       offset += count
     }
@@ -1217,6 +1228,8 @@ class Tier3PairwiseCombinationsTest {
           composeRule.waitUntil(3_000L) { vm.uiState.value.folderContents.currentFolderUri != null }
 
           driver.ensureSheetExpanded(SheetMode.LIBRARY)
+          composeRule.onNode(hasText("[..]  BACK TO LIBRARY") and hasClickAction()).performClick()
+          composeRule.waitForIdle()
           DroidAmpSelectors.libraryPlaylistsTab(composeRule).performClick()
           composeRule.waitUntil(3_000L) { vm.uiState.value.playlists.size >= 2 }
 
@@ -1244,10 +1257,11 @@ class Tier3PairwiseCombinationsTest {
             resolvedSaved.map { it.id },
           )
 
-          // Clear prior status banner before exercising UI [LIST] -> SAVE .M3U8 menu interaction
+          // Clear prior status banner before exercising UI [LIST] -> SAVE AS PLAYLIST... dialog
           vm.switchSheetMode(SheetMode.PLAYLIST)
           composeRule.waitForIdle()
-          driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistListButton(composeRule), "LIST OPTS", "SAVE .M3U8")
+          driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistListButton(composeRule), "LIST OPTS", "SAVE AS PLAYLIST...")
+          composeRule.onNode(hasText("SAVE") and hasClickAction()).performClick()
           composeRule.waitUntil(3_000L) {
             vm.uiState.value.statusBanner?.startsWith("SAVED ") == true
           }
@@ -1264,7 +1278,13 @@ class Tier3PairwiseCombinationsTest {
   @Test // T3-05: F9 (ReplayGain) x F10 (10-Band EQ) x F11 (Volume) x F12 (Balance) on Full DSP Chain
   fun t3_05_replayGain_combinesWithTenBandEqVolumeAndBalanceOnRealPcmChain() {
     val chain = ReflectiveDspChainHandle()
-    chain.applyDspSettings(DspSettings(replayGainMode = ReplayGainMode.TRACK, replayGainPreampDb = 0f))
+    chain.applyDspSettings(
+      DspSettings(
+        replayGainMode = ReplayGainMode.TRACK,
+        replayGainPreampDb = 0f,
+        replayGainUntaggedPreampDb = 0f,
+      ),
+    )
     chain.setReplayGainMetadata(newReplayGainMetadata(trackGainDb = -6.0206f, trackPeak = 0.98f))
     chain.setVolume(128)
     chain.setBalance(-127) // Full Left
@@ -1293,7 +1313,13 @@ class Tier3PairwiseCombinationsTest {
   @Test // T3-06: F7 (ExoPlayer + DroidAmpAudioRenderersFactory) x F9 (ReplayGain ID3) x F14 (Visualizer)
   fun t3_06_exoPlayerWithDroidAmpRenderersFactory_playsId3ReplayGainMp3AndFeedsVisualizer() {
     val chain = ReflectiveDspChainHandle()
-    chain.applyDspSettings(DspSettings(replayGainMode = ReplayGainMode.TRACK, replayGainPreampDb = 0f))
+    chain.applyDspSettings(
+      DspSettings(
+        replayGainMode = ReplayGainMode.TRACK,
+        replayGainPreampDb = 0f,
+        replayGainUntaggedPreampDb = 0f,
+      ),
+    )
     chain.setVolume(255)
     assertEquals(1.0f, chain.currentReplayGainEffectiveGain(), 0.001f)
 
@@ -1677,7 +1703,16 @@ class Tier3PairwiseCombinationsTest {
         }
         assertEquals(55, s2.controller.playbackState.value.volume)
 
-        val vm = DroidAmpViewModel(s2.controller, FakeMusicSourceRepository(startLinked = true))
+        val classicResetPrefs =
+          com.droidamp.player.storage.AppPreferences(
+            startupVolumeMode = com.droidamp.player.storage.StartupVolumeMode.CLASSIC_80_PERCENT,
+          )
+        val vm =
+          DroidAmpViewModel(
+            s2.controller,
+            FakeMusicSourceRepository(startLinked = true),
+            appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+          )
         assertEquals(204, vm.playbackState.value.volume)
         runBlocking {
           withTimeout(3_000L) {
@@ -1692,13 +1727,23 @@ class Tier3PairwiseCombinationsTest {
         s2.controller.replaceQueue(listOf(track), startIndex = 0, autoPlay = true)
         s2.controller.setVolume(35)
         assertEquals(PlaybackStatus.PLAYING, s2.controller.playbackState.value.status)
-        val vmPlaying = DroidAmpViewModel(s2.controller, FakeMusicSourceRepository(startLinked = true))
+        val vmPlaying =
+          DroidAmpViewModel(
+            s2.controller,
+            FakeMusicSourceRepository(startLinked = true),
+            appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+          )
         assertEquals(35, vmPlaying.playbackState.value.volume)
 
         // While PAUSED at volume = 35, new ViewModel must NOT reset to 204
         s2.controller.pause()
         assertEquals(PlaybackStatus.PAUSED, s2.controller.playbackState.value.status)
-        val vmPaused = DroidAmpViewModel(s2.controller, FakeMusicSourceRepository(startLinked = true))
+        val vmPaused =
+          DroidAmpViewModel(
+            s2.controller,
+            FakeMusicSourceRepository(startLinked = true),
+            appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+          )
         assertEquals(35, vmPaused.playbackState.value.volume)
       }
     }
@@ -1845,6 +1890,8 @@ class Tier3PairwiseCombinationsTest {
       assertEquals(PlaybackStatus.PLAYING, driver.engine.playbackState.value.status)
 
       driver.ensureSheetExpanded(SheetMode.LIBRARY)
+      DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+      composeRule.waitForIdle()
       DroidAmpSelectors.libraryFolderRow(composeRule, "Electronic").performClick()
       composeRule.waitUntil(3_000L) {
         driver.viewModel.uiState.value.folderContents.currentPathSegments.lastOrNull() == "Electronic"
@@ -1906,22 +1953,36 @@ class Tier3PairwiseCombinationsTest {
       driver.collapseSheetByTitleTap()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▲") or hasText("DROIDAMP LIBRARY ▲"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▲"),
+          )
           .fetchSemanticsNodes()
           .isNotEmpty(),
       )
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
 
-      // Deck Eject always opens LIBRARY with disabled PLAY/+QUEUE when unlinked
+      // Deck Eject always opens LIBRARY -> FOLDERS shows EmptyFolderWell when unlinked
       driver.clickEjectOnDeck()
       composeRule.onNode(hasText("DROIDAMP LIBRARY ▼")).assertIsDisplayed()
-      DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).assertIsNotEnabled()
-      DroidAmpSelectors.libraryPrimaryQueueButton(composeRule).assertIsNotEnabled()
+      DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+      composeRule.waitForIdle()
+      DroidAmpSelectors.emptyFolderTitleExpanded(composeRule).assertIsDisplayed()
+      DroidAmpSelectors.selectMusicFolderButton(composeRule).assertIsDisplayed()
+      assertTrue(
+        composeRule
+          .onAllNodes(hasText("▶ PLAY", substring = true) or hasText("+ QUEUE", substring = true))
+          .fetchSemanticsNodes()
+          .isEmpty(),
+      )
 
       // Link SAF root -> root folders populate ("Electronic"), nested subfolder ("Daft Punk - Discovery") opens on click
       driver.linkFakeSafRoot()
@@ -1932,18 +1993,24 @@ class Tier3PairwiseCombinationsTest {
       DroidAmpSelectors.libraryFolderRow(composeRule, "Daft Punk - Discovery").assertIsDisplayed()
 
       DroidAmpSelectors.libraryPlButton(composeRule).performClick()
-      composeRule.onNode(hasText("DROIDAMP PLAYLIST ▼")).assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
       driver.collapseSheetBySwipeDown()
-      composeRule.onNode(hasText("DROIDAMP PLAYLIST ▲")).assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)).assertIsDisplayed()
       driver.expandSheetBySwipeUp()
-      composeRule.onNode(hasText("DROIDAMP PLAYLIST ▼")).assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
 
       // Unlinking reverts cleanly back to onboarding EmptyFolderWell
       runBlocking { driver.repository.unlinkAllRoots() }
+      driver.viewModel.openLibraryFolders()
       driver.viewModel.switchSheetMode(SheetMode.LIBRARY)
       composeRule.waitForIdle()
       DroidAmpSelectors.emptyFolderTitleExpanded(composeRule).assertIsDisplayed()
-      DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).assertIsNotEnabled()
+      assertTrue(
+        composeRule
+          .onAllNodes(hasText("▶ PLAY", substring = true) or hasText("+ QUEUE", substring = true))
+          .fetchSemanticsNodes()
+          .isEmpty(),
+      )
     }
   }
 
@@ -2231,7 +2298,7 @@ class Tier3PairwiseCombinationsTest {
         driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistMiscButton(composeRule), "MISC OPTS", "SORT BY TITLE")
         assertEquals(playingId, driver.engine.playbackState.value.currentTrack?.id)
 
-        driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistMiscButton(composeRule), "MISC OPTS", "REVERSE LIST")
+        driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistMiscButton(composeRule), "MISC OPTS", "REVERSE QUEUE")
         assertEquals(playingId, driver.engine.playbackState.value.currentTrack?.id)
 
         driver.clickPlaylistMenuAction(DroidAmpSelectors.playlistMiscButton(composeRule), "MISC OPTS", "RANDOMIZE")
@@ -2310,10 +2377,23 @@ class Tier3PairwiseCombinationsTest {
         DroidAmpSelectors.expandedSheetTitleBar(composeRule).assertIsDisplayed()
 
         Espresso.pressBack()
+        composeRule.waitUntil(3_000L) {
+          !vm.uiState.value.isSheetExpanded &&
+            composeRule
+              .onAllNodes(
+                (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+                  hasText("DROIDAMP LIBRARY ▼"),
+              )
+              .fetchSemanticsNodes()
+              .isEmpty()
+        }
         composeRule.waitForIdle()
         assertTrue(
           composeRule
-            .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+            .onAllNodes(
+              (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+                hasText("DROIDAMP LIBRARY ▼"),
+            )
             .fetchSemanticsNodes()
             .isEmpty(),
         )

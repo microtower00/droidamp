@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
@@ -56,6 +57,11 @@ object DeviceManifestVerifier {
       Manifest.permission.INTERNET,
       Manifest.permission.ACCESS_NETWORK_STATE,
       Manifest.permission.RECORD_AUDIO,
+      Manifest.permission.MODIFY_AUDIO_SETTINGS,
+      "android.permission.BLUETOOTH",
+      "android.permission.BLUETOOTH_CONNECT",
+      "android.permission.BLUETOOTH_ADMIN",
+      "android.permission.BLUETOOTH_SCAN",
     )
 
   private val FORBIDDEN_ART_DESCRIPTION_TOKENS =
@@ -253,7 +259,7 @@ object DeviceManifestVerifier {
     val preNode = composeRule.onNodeWithText("PRE").assertIsDisplayed().fetchSemanticsNode()
     val band60Node = composeRule.onNodeWithText("60").assertIsDisplayed().fetchSemanticsNode()
     val plus12Node = composeRule.onNodeWithText("+12").assertIsDisplayed().fetchSemanticsNode()
-    val zeroDbNode = composeRule.onNodeWithText("0DB").assertIsDisplayed().fetchSemanticsNode()
+    val zeroDbNode = composeRule.onNodeWithText("0 DB").assertIsDisplayed().fetchSemanticsNode()
     val minus12Node = composeRule.onNodeWithText("-12").assertIsDisplayed().fetchSemanticsNode()
 
     val preBounds = preNode.boundsInRoot
@@ -297,7 +303,9 @@ object DeviceManifestVerifier {
     val peekingTitleNode =
       composeRule
         .onNode(
-          hasText("DROIDAMP PLAYLIST ▲") or hasText("DROIDAMP LIBRARY ▲"),
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
+            hasText("DROIDAMP PLAYLIST ▲") or
+            hasText("DROIDAMP LIBRARY ▲"),
           useUnmergedTree = true,
         )
         .assertIsDisplayed()
@@ -344,18 +352,22 @@ object DeviceManifestVerifier {
 
     val isExpanded =
       composeRule
-        .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+        .onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP PLAYLIST ▼") or
+            hasText("DROIDAMP LIBRARY ▼"),
+        )
         .fetchSemanticsNodes()
         .isNotEmpty()
 
     if (isExpanded) {
-      // Bottom-most interactive bar in Expanded sheet is PlaylistMicroTransportBar (`▶` is last transport button)
+      // Bottom-most interactive bar in Expanded sheet is PlaylistMicroTransportBar (`Play` is last transport button)
       val microPlay =
         composeRule
-          .onAllNodes(hasText("▶") and hasClickAction())
+          .onAllNodes(hasContentDescription("Play") and hasClickAction())
           .fetchSemanticsNodes()
           .lastOrNull()
-          ?: failAndReturnNull("Missing PlaylistMicroTransportBar ▶ button in expanded sheet")
+          ?: failAndReturnNull("Missing PlaylistMicroTransportBar Play button in expanded sheet")
       if (microPlay != null) {
         val bottom = microPlay.boundsInRoot.bottom
         assertTrue(
@@ -367,7 +379,9 @@ object DeviceManifestVerifier {
       val peekingTitle =
         composeRule
           .onNode(
-            hasText("DROIDAMP PLAYLIST ▲") or hasText("DROIDAMP LIBRARY ▲"),
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
+              hasText("DROIDAMP PLAYLIST ▲") or
+              hasText("DROIDAMP LIBRARY ▲"),
             useUnmergedTree = true,
           )
           .assertIsDisplayed()
@@ -385,16 +399,15 @@ object DeviceManifestVerifier {
       )
 
       val unmergedRoot = composeRule.onRoot(useUnmergedTree = true).fetchSemanticsNode()
-      val unmergedHandle =
-        collectSemanticsNodes(unmergedRoot).firstOrNull { it.id == handleNode.id } ?: handleNode
       val peekingContentNodes =
-        collectSemanticsNodes(unmergedHandle).filter { node ->
-          if (node.id == unmergedHandle.id || node.id == peekingTitle.id) return@filter false
+        collectSemanticsNodes(unmergedRoot).filter { node ->
+          if (node.id == handleNode.id || node.id == peekingTitle.id) return@filter false
           val hasContent =
             !node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty() ||
               !node.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty()
           val b = node.boundsInRoot
           hasContent &&
+            b.height > 0f &&
             b.top >= peekingTitle.boundsInRoot.bottom - 1f &&
             b.left >= handleBounds.left - 1f &&
             b.right <= handleBounds.right + 1f

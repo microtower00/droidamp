@@ -81,6 +81,29 @@ object WszContrastGuard {
         background = chassis.panelSurface,
         minRatio = MIN_CHROME_CONTRAST,
       )
+    val safePanelSurfaceAlt =
+      if (contrastRatio(safeLabelText, chassis.panelSurfaceAlt) >= MIN_CHROME_CONTRAST) {
+        chassis.panelSurfaceAlt
+      } else {
+        adjustedTokens.add("chassis.panelSurfaceAlt")
+        ensureContrast(chassis.panelSurfaceAlt, safeLabelText, MIN_CHROME_CONTRAST)
+      }
+    val safeLabelMuted =
+      run {
+        val againstPrimary =
+          guardToken(
+            tokenName = "chassis.labelMuted",
+            foreground = chassis.labelMuted,
+            background = chassis.panelSurface,
+            minRatio = MIN_CHROME_CONTRAST,
+          )
+        if (contrastRatio(againstPrimary, safePanelSurfaceAlt) >= MIN_CHROME_CONTRAST) {
+          againstPrimary
+        } else {
+          if ("chassis.labelMuted" !in adjustedTokens) adjustedTokens.add("chassis.labelMuted")
+          ensureContrast(againstPrimary, safePanelSurfaceAlt, MIN_CHROME_CONTRAST)
+        }
+      }
 
     val safeButtonText =
       guardToken(
@@ -96,6 +119,22 @@ object WszContrastGuard {
         background = bevel.buttonFace,
         minRatio = MIN_BUTTON_BREADCRUMB_CONTRAST,
       )
+    val safeButtonFacePressed =
+      run {
+        var face = bevel.buttonFacePressed
+        val activeOk = contrastRatio(safeButtonTextActive, face) >= MIN_BUTTON_BREADCRUMB_CONTRAST
+        val normalOk = contrastRatio(safeButtonText, face) >= MIN_BUTTON_BREADCRUMB_CONTRAST
+        if (!activeOk || !normalOk) {
+          adjustedTokens.add("bevel.buttonFacePressed")
+          if (!activeOk) {
+            face = ensureContrast(face, safeButtonTextActive, MIN_BUTTON_BREADCRUMB_CONTRAST)
+          }
+          if (contrastRatio(safeButtonText, face) < MIN_BUTTON_BREADCRUMB_CONTRAST) {
+            face = ensureContrast(face, safeButtonText, MIN_BUTTON_BREADCRUMB_CONTRAST)
+          }
+        }
+        face
+      }
 
     val safePhosphorPrimary =
       guardToken(
@@ -111,6 +150,29 @@ object WszContrastGuard {
         background = vfd.wellBackground,
         minRatio = MIN_PRIMARY_READOUT_CONTRAST,
       )
+    val safePhosphorDim =
+      guardToken(
+        tokenName = "vfd.phosphorDim",
+        foreground = vfd.phosphorDim,
+        background = vfd.wellBackground,
+        minRatio = MIN_CHROME_CONTRAST,
+      )
+    val safeLedAmber =
+      run {
+        val againstWell =
+          guardToken(
+            tokenName = "vfd.ledAmber",
+            foreground = vfd.ledAmber,
+            background = vfd.wellBackground,
+            minRatio = MIN_CHROME_CONTRAST,
+          )
+        if (contrastRatio(againstWell, chassis.panelSurface) >= MIN_CHROME_CONTRAST) {
+          againstWell
+        } else {
+          if ("vfd.ledAmber" !in adjustedTokens) adjustedTokens.add("vfd.ledAmber")
+          ensureContrast(againstWell, chassis.panelSurface, MIN_CHROME_CONTRAST)
+        }
+      }
 
     val safePlaylistNormal =
       guardToken(
@@ -133,6 +195,20 @@ object WszContrastGuard {
         background = playlist.selectedBackground,
         minRatio = MIN_PRIMARY_READOUT_CONTRAST,
       )
+    val safeFolderAccentText =
+      guardToken(
+        tokenName = "playlist.folderAccentText",
+        foreground = playlist.folderAccentText,
+        background = playlist.normalBackground,
+        minRatio = MIN_BUTTON_BREADCRUMB_CONTRAST,
+      )
+    val safeIndexNumberText =
+      guardToken(
+        tokenName = "playlist.indexNumberText",
+        foreground = playlist.indexNumberText,
+        background = playlist.normalBackground,
+        minRatio = MIN_CHROME_CONTRAST,
+      )
     val safeBreadcrumbText =
       guardToken(
         tokenName = "playlist.breadcrumbText",
@@ -142,30 +218,46 @@ object WszContrastGuard {
       )
 
     val updatedChassis =
-      if (safeTitleBarText != chassis.titleBarText || safeLabelText != chassis.labelText) {
+      if (safeTitleBarText != chassis.titleBarText ||
+        safeLabelText != chassis.labelText ||
+        safeLabelMuted != chassis.labelMuted ||
+        safePanelSurfaceAlt != chassis.panelSurfaceAlt
+      ) {
         chassis.copy(
           titleBarText = safeTitleBarText,
           labelText = safeLabelText,
+          labelMuted = safeLabelMuted,
+          panelSurfaceAlt = safePanelSurfaceAlt,
         )
       } else {
         chassis
       }
 
     val updatedBevel =
-      if (safeButtonText != bevel.buttonText || safeButtonTextActive != bevel.buttonTextActive) {
+      if (safeButtonText != bevel.buttonText ||
+        safeButtonTextActive != bevel.buttonTextActive ||
+        safeButtonFacePressed != bevel.buttonFacePressed
+      ) {
         bevel.copy(
           buttonText = safeButtonText,
           buttonTextActive = safeButtonTextActive,
+          buttonFacePressed = safeButtonFacePressed,
         )
       } else {
         bevel
       }
 
     val updatedVfd =
-      if (safePhosphorPrimary != vfd.phosphorPrimary || safePhosphorBright != vfd.phosphorBright) {
+      if (safePhosphorPrimary != vfd.phosphorPrimary ||
+        safePhosphorBright != vfd.phosphorBright ||
+        safePhosphorDim != vfd.phosphorDim ||
+        safeLedAmber != vfd.ledAmber
+      ) {
         vfd.copy(
           phosphorPrimary = safePhosphorPrimary,
           phosphorBright = safePhosphorBright,
+          phosphorDim = safePhosphorDim,
+          ledAmber = safeLedAmber,
         )
       } else {
         vfd
@@ -175,12 +267,16 @@ object WszContrastGuard {
       if (safePlaylistNormal != playlist.normalText ||
         safePlaylistCurrent != playlist.currentText ||
         safePlaylistSelected != playlist.selectedText ||
+        safeFolderAccentText != playlist.folderAccentText ||
+        safeIndexNumberText != playlist.indexNumberText ||
         safeBreadcrumbText != playlist.breadcrumbText
       ) {
         playlist.copy(
           normalText = safePlaylistNormal,
           currentText = safePlaylistCurrent,
           selectedText = safePlaylistSelected,
+          folderAccentText = safeFolderAccentText,
+          indexNumberText = safeIndexNumberText,
           breadcrumbText = safeBreadcrumbText,
         )
       } else {

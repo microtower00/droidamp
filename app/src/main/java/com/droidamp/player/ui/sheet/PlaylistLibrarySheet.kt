@@ -256,6 +256,7 @@ fun UnifiedQueueLibraryPanel(
   val latestCanPullDownToCollapse by rememberUpdatedState(canPullDownToCollapse)
   val latestIsMidPan by rememberUpdatedState(isMidPan)
   val latestIsExpanded by rememberUpdatedState(isExpanded)
+  val latestIsSettingsActive by rememberUpdatedState(isSettingsOpen || renderSettingsLayer)
 
   // Effortless expand-on-drag-up + pull-down at scroll-top + stationary root-space handoff
   val panBridge = remember { RootPanBridge() }
@@ -267,6 +268,7 @@ fun UnifiedQueueLibraryPanel(
           available: Offset,
           source: NestedScrollSource,
         ): Offset {
+          if (latestIsSettingsActive) return Offset.Zero
           if (panBridge.handedOffToRoot) return Offset.Zero
           if (source == NestedScrollSource.UserInput && available.y != 0f) {
             if (latestIsMidPan() || (!latestIsExpanded && available.y < 0f)) {
@@ -284,6 +286,7 @@ fun UnifiedQueueLibraryPanel(
           available: Offset,
           source: NestedScrollSource,
         ): Offset {
+          if (latestIsSettingsActive) return Offset.Zero
           if (panBridge.handedOffToRoot) return Offset.Zero
           if (source == NestedScrollSource.UserInput) {
             if ((available.y > 0f && latestCanPullDownToCollapse()) ||

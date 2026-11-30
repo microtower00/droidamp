@@ -1,5 +1,6 @@
 package com.droidamp.player.ui.sheet
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,11 +13,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.ui.components.BeveledButton
 import com.droidamp.player.ui.components.RecessedWell
+import com.droidamp.player.ui.components.rememberDroidAmpHaptics
 
 /**
  * First-run SAF onboarding empty state rendered directly inside a recessed late-1990s VFD well.
@@ -28,8 +33,21 @@ fun EmptyFolderWell(
   compactPeek: Boolean = false,
 ) {
   val skin = LocalDroidAmpSkin.current
+  val droidHaptics = rememberDroidAmpHaptics()
+  val wellModifier =
+    if (compactPeek) {
+      modifier
+        .fillMaxSize()
+        .semantics { contentDescription = "No music folder linked. Tap to choose your music folder." }
+        .clickable(role = Role.Button) {
+          droidHaptics.performSwitchClick()
+          onSelectMusicFolder()
+        }
+    } else {
+      modifier.fillMaxSize()
+    }
   RecessedWell(
-    modifier = modifier.fillMaxSize(),
+    modifier = wellModifier,
     backgroundColor = skin.playlist.normalBackground,
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = if (compactPeek) 8.dp else 20.dp),
   ) {

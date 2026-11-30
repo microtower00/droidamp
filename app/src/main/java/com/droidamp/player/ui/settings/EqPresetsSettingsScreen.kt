@@ -16,6 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +62,8 @@ fun EqPresetsSettingsScreen(
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalDroidAmpSkin.current
+  var pendingDeletePresetName by remember { mutableStateOf<String?>(null) }
+  var pendingDeleteRulePattern by remember { mutableStateOf<String?>(null) }
 
   SettingsSubScreenScaffold(
     title = "EQ PRESETS & AUTO-EQ",
@@ -188,7 +194,7 @@ fun EqPresetsSettingsScreen(
                 )
                 BeveledButton(
                   label = "DEL",
-                  onClick = { onDeleteUserPreset(preset.name) },
+                  onClick = { pendingDeletePresetName = preset.name },
                   modifier = Modifier.height(24.dp),
                   contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 )
@@ -265,7 +271,7 @@ fun EqPresetsSettingsScreen(
                 }
                 BeveledButton(
                   label = "DEL",
-                  onClick = { onDeleteAutoRule(rule.pattern) },
+                  onClick = { pendingDeleteRulePattern = rule.pattern },
                   modifier = Modifier.height(24.dp),
                   contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 )
@@ -292,6 +298,34 @@ fun EqPresetsSettingsScreen(
         }
       }
     }
+  }
+
+  pendingDeletePresetName?.let { presetName ->
+    SettingsConfirmDialog(
+      title = "DELETE EQ PRESET?",
+      headline = presetName.uppercase(),
+      detail = "Remove saved preset \"$presetName\" from your Equalizer preset library?",
+      confirmLabel = "DELETE",
+      onConfirm = {
+        pendingDeletePresetName = null
+        onDeleteUserPreset(presetName)
+      },
+      onDismiss = { pendingDeletePresetName = null },
+    )
+  }
+
+  pendingDeleteRulePattern?.let { pattern ->
+    SettingsConfirmDialog(
+      title = "DELETE AUTO-EQ RULE?",
+      headline = pattern,
+      detail = "Remove Auto-EQ rule \"$pattern\"? Tracks in that folder or pattern will stop auto-switching EQ.",
+      confirmLabel = "DELETE",
+      onConfirm = {
+        pendingDeleteRulePattern = null
+        onDeleteAutoRule(pattern)
+      },
+      onDismiss = { pendingDeleteRulePattern = null },
+    )
   }
 
   MigrationPreviewDialogs(

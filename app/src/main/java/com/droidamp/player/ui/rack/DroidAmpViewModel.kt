@@ -37,8 +37,10 @@ import com.droidamp.player.domain.model.LibraryScanState
 import com.droidamp.player.domain.model.LibraryTab
 import com.droidamp.player.domain.model.LibraryViewLevel
 import com.droidamp.player.domain.model.ManagedSafFolder
+import com.droidamp.player.diagnostics.DroidAmpDiagnostics
 import com.droidamp.player.domain.model.OutputDitherMode
 import com.droidamp.player.domain.model.PlaybackState
+import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.PlaylistExportFormat
 import com.droidamp.player.domain.model.PlaylistSortOrder
 import com.droidamp.player.domain.model.RepeatMode
@@ -65,6 +67,7 @@ import com.droidamp.player.interop.WinampPlaylistCodec
 import com.droidamp.player.interop.WinampPresetLibrary
 import com.droidamp.player.interop.WinampQ2Codec
 import com.droidamp.player.skin.DroidAmpSkin
+import com.droidamp.player.skin.ImportSlotKind
 import com.droidamp.player.skin.SkinEntry
 import com.droidamp.player.skin.SkinRecoveryNotice
 import com.droidamp.player.skin.SkinRenderMode
@@ -109,7 +112,28 @@ enum class ImportSlot {
   MIGRATION_INI,
   MIGRATION_Q1,
   MIGRATION_Q2,
+  ;
+
+  fun toSkinSlotKind(): ImportSlotKind =
+    when (this) {
+      SKIN_WSZ -> ImportSlotKind.WSZ_SKIN
+      EQ_PRESET_EQF -> ImportSlotKind.EQF_PRESET
+      AUTO_EQ_TXT -> ImportSlotKind.AUTO_EQ_TXT
+      MIGRATION_INI -> ImportSlotKind.MIGRATION_INI
+      MIGRATION_Q1 -> ImportSlotKind.MIGRATION_Q1
+      MIGRATION_Q2 -> ImportSlotKind.MIGRATION_Q2
+    }
 }
+
+data class QueueUndoBannerState(
+  val id: Long,
+  val message: String,
+  val previousQueue: List<AudioTrack>,
+  val previousUnshuffledQueue: List<AudioTrack>,
+  val previousIndex: Int,
+  val previousPositionMs: Long,
+  val previousStatus: PlaybackStatus,
+)
 
 data class RackUiState(
   val isEqVisible: Boolean = true,
@@ -126,6 +150,7 @@ data class RackUiState(
   val jumpFilterQuery: String = "",
   val activeMicroMenu: PlaylistMicroMenu = PlaylistMicroMenu.NONE,
   val statusBanner: String? = null,
+  val queueUndoBanner: QueueUndoBannerState? = null,
   val libraryFeedbackBanner: String? = null,
   val queueFeedbackPulseCount: Int = 0,
   val autoEqFeedbackMessage: String? = null,
@@ -242,6 +267,7 @@ class DroidAmpViewModel(
   private val importedAutoEqRules = MutableStateFlow<List<AutoEqRule>>(emptyList())
 
   private var coldLaunchStartupApplied = false
+  private var nextUndoBannerId = 1L
   private var libraryFeedbackJob: Job? = null
   private var autoEqFeedbackJob: Job? = null
 
@@ -641,7 +667,9 @@ class DroidAmpViewModel(
   fun selectSkin(skinId: String) {
     skinRepository.selectSkin(skinId)
     val label = availableSkins.value.firstOrNull { it.id == skinId }?.displayName ?: skinId
-    showLibraryBanner("SKIN: ${label.uppercase()}")
+    val banner = "SKIN: ${label.uppercase()}"
+    _uiState.update { it.copy(statusBanner = banner) }
+    showLibraryBanner(banner)
   }
 
   fun importSkinFromUri(uriString: String) {
@@ -649,12 +677,16 @@ class DroidAmpViewModel(
       skinRepository.importSkinFromUri(uriString)
         .onSuccess { entry ->
           if (entry != null) {
-            showLibraryBanner("IMPORTED SKIN: ${entry.displayName.uppercase()}")
+            val banner = "IMPORTED SKIN: ${entry.displayName.uppercase()}"
+            _uiState.update { it.copy(statusBanner = banner) }
+            showLibraryBanner(banner)
           }
           // When entry == null, skinRepository.recoveryNotice drives SkinRecoveryDialog!
         }
         .onFailure { error ->
-          showLibraryBanner("SKIN IMPORT FAILED: ${error.message?.take(36)?.uppercase() ?: "INVALID .WSZ"}")
+          val banner = "SKIN IMPORT FAILED: ${error.message?.take(36)?.uppercase() ?: "INVALID .WSZ"}"
+          _uiState.update { it.copy(statusBanner = banner) }
+          showLibraryBanner(banner)
         }
     }
   }
@@ -667,12 +699,15 @@ class DroidAmpViewModel(
       } else {
         "SKIN STYLE: VECTOR"
       }
+    _uiState.update { it.copy(statusBanner = label) }
     showLibraryBanner(label)
   }
 
   fun setAutoContrastGuard(enabled: Boolean) {
     skinRepository.setAutoContrastGuard(enabled)
-    showLibraryBanner(if (enabled) "CONTRAST GUARD: ON" else "CONTRAST GUARD: OFF")
+    val label = if (enabled) "CONTRAST GUARD: ON" else "CONTRAST GUARD: OFF"
+    _uiState.update { it.copy(statusBanner = label) }
+    showLibraryBanner(label)
   }
 
   fun deleteImportedSkin(entry: SkinEntry) {
@@ -680,7 +715,9 @@ class DroidAmpViewModel(
     viewModelScope.launch {
       val deleted = skinRepository.deleteImportedSkin(entry.id)
       if (deleted) {
-        showLibraryBanner("DELETED SKIN: ${entry.displayName.uppercase()}")
+        val label = "DELETED SKIN: ${entry.displayName.uppercase()}"
+        _uiState.update { it.copy(statusBanner = label) }
+        showLibraryBanner(label)
       }
     }
   }
@@ -1069,6 +1106,7 @@ class DroidAmpViewModel(
             ClassicWinampPresets.ALL,
             importedEqPresets.value,
           ),
+        statusBanner = "DELETED PRESET: ${name.uppercase()}",
       )
     }
     viewModelScope.launch {
@@ -1087,6 +1125,7 @@ class DroidAmpViewModel(
     importedAutoEqRules.update { list ->
       list.filterNot { it.pattern.trim().lowercase(Locale.ROOT) == key }
     }
+    _uiState.update { it.copy(statusBanner = "DELETED AUTO-EQ RULE") }
     viewModelScope.launch {
       if (userEqPresetStore != null) {
         userEqPresetStore.deleteAutoRule(pattern)
@@ -1210,6 +1249,7 @@ class DroidAmpViewModel(
         fileName = fileName,
         detectedFormat = detected,
         rawBytes = rawBytes,
+        attemptedSlot = slot.toSkinSlotKind(),
       )
   }
 
@@ -1733,6 +1773,7 @@ class DroidAmpViewModel(
           val localTracks = collectAllAvailableLocalTracks()
           val resolvedTracks = matchPlaylistEntriesToLocalTracks(rawEntries, localTracks)
           if (resolvedTracks.isNotEmpty()) {
+            val undo = captureQueueUndoSnapshot("LOADED PLAYLIST: ${resolvedTracks.size} TRACKS")
             audioEngine.replaceQueue(resolvedTracks, startIndex = 0, autoPlay = true)
             val banner = "LOADED PLAYLIST: ${resolvedTracks.size} TRACKS"
             _uiState.update {
@@ -1740,7 +1781,8 @@ class DroidAmpViewModel(
                 sheetMode = SheetMode.PLAYLIST,
                 selectedPlaylistIndices = emptySet(),
                 selectedLibraryTrackIds = emptySet(),
-                statusBanner = banner,
+                statusBanner = if (undo == null) banner else null,
+                queueUndoBanner = undo ?: it.queueUndoBanner,
               )
             }
             showLibraryBanner(banner)
@@ -1955,6 +1997,188 @@ class DroidAmpViewModel(
     return bytes.decodeToString(0, outLen)
   }
 
+  private fun captureQueueUndoSnapshot(message: String): QueueUndoBannerState? {
+    val state = audioEngine.playbackState.value
+    if (state.queue.isEmpty()) return null
+    val unshuffled = audioEngine.currentUnshuffledQueue().ifEmpty { state.queue }
+    return QueueUndoBannerState(
+      id = nextUndoBannerId++,
+      message = message,
+      previousQueue = state.queue,
+      previousUnshuffledQueue = unshuffled,
+      previousIndex = state.currentIndex,
+      previousPositionMs = state.positionMs,
+      previousStatus = state.status,
+    )
+  }
+
+  fun undoLastQueueAction() {
+    val banner = _uiState.value.queueUndoBanner ?: return
+    _uiState.update { it.copy(queueUndoBanner = null) }
+    audioEngine.restoreQueueSnapshot(
+      tracks = banner.previousQueue,
+      unshuffledTracks = banner.previousUnshuffledQueue,
+      currentIndex = banner.previousIndex,
+      positionMs = banner.previousPositionMs,
+      targetStatus = banner.previousStatus,
+    )
+    _uiState.update {
+      it.copy(
+        sheetMode = SheetMode.PLAYLIST,
+        selectedPlaylistIndices = emptySet(),
+        statusBanner = "RESTORED QUEUE (${banner.previousQueue.size} TRACKS)",
+      )
+    }
+  }
+
+  fun dismissQueueUndoBanner(bannerId: Long? = null) {
+    _uiState.update { state ->
+      val cur = state.queueUndoBanner ?: return@update state
+      if (bannerId == null || cur.id == bannerId) {
+        state.copy(queueUndoBanner = null)
+      } else {
+        state
+      }
+    }
+  }
+
+  fun dismissStatusBanner() {
+    _uiState.update { it.copy(statusBanner = null) }
+  }
+
+  fun showDiagnosticStatusBanner(message: String) {
+    _uiState.update { it.copy(statusBanner = message) }
+  }
+
+  fun openExternalAudioTrack(track: AudioTrack) {
+    DroidAmpDiagnostics.recordBreadcrumb("INTENT", "Open With Audio: ${track.fileName}")
+    val undo = captureQueueUndoSnapshot("OPENED: ${track.displayLabel.uppercase()}")
+    audioEngine.replaceQueue(listOf(track), startIndex = 0, autoPlay = true)
+    _uiState.update {
+      it.copy(
+        isSettingsOpen = false,
+        settingsRoute = SettingsRoute.MAIN,
+        sheetMode = SheetMode.PLAYLIST,
+        selectedPlaylistIndices = emptySet(),
+        selectedLibraryTrackIds = emptySet(),
+        statusBanner = if (undo == null) "PLAYING: ${track.displayLabel.uppercase()}" else null,
+        queueUndoBanner = undo ?: it.queueUndoBanner,
+      )
+    }
+  }
+
+  fun handleIncomingFile(
+    fileName: String,
+    rawBytes: ByteArray,
+    uriString: String = "",
+  ) {
+    DroidAmpDiagnostics.recordBreadcrumb("INTENT", "Open With File: $fileName")
+    when (val detected = DroidAmpFileSniffer.sniff(rawBytes, fileName)) {
+      is DetectedWinampFormat.WszSkin -> {
+        viewModelScope.launch {
+          skinRepository.importSkinFromBytes(fileName, rawBytes)
+            .onSuccess { entry ->
+              if (entry != null) {
+                val banner = "IMPORTED SKIN: ${entry.displayName.uppercase()}"
+                _uiState.update { it.copy(statusBanner = banner) }
+                showLibraryBanner(banner)
+              }
+            }
+            .onFailure { error ->
+              val banner = "SKIN IMPORT FAILED: ${error.message?.take(36)?.uppercase() ?: "INVALID .WSZ"}"
+              _uiState.update { it.copy(statusBanner = banner) }
+            }
+        }
+      }
+
+      DetectedWinampFormat.EqfSinglePreset -> {
+        applySingleEqfBytes(fileName, rawBytes)
+      }
+
+      DetectedWinampFormat.EqLibraryQ1 -> {
+        val analysis = WinampMigrationAnalyzer.analyzeQ1(rawBytes)
+        _uiState.update {
+          it.copy(
+            isSheetExpanded = true,
+            isSettingsOpen = true,
+            settingsRoute = SettingsRoute.WINAMP_MIGRATION,
+            pendingMigrationDialog = PendingMigrationDialog.Q1Preview(fileName, analysis),
+          )
+        }
+      }
+
+      DetectedWinampFormat.AutoEqQ2 -> {
+        val analysis = WinampMigrationAnalyzer.analyzeQ2(rawBytes)
+        _uiState.update {
+          it.copy(
+            isSheetExpanded = true,
+            isSettingsOpen = true,
+            settingsRoute = SettingsRoute.WINAMP_MIGRATION,
+            pendingMigrationDialog = PendingMigrationDialog.Q2Preview(fileName, analysis),
+          )
+        }
+      }
+
+      DetectedWinampFormat.WinampIni -> {
+        val analysis = WinampMigrationAnalyzer.analyzeIni(decodeTextBytes(rawBytes), iniCodec)
+        _uiState.update {
+          it.copy(
+            isSheetExpanded = true,
+            isSettingsOpen = true,
+            settingsRoute = SettingsRoute.WINAMP_MIGRATION,
+            pendingMigrationDialog = PendingMigrationDialog.IniPreview(fileName, analysis),
+          )
+        }
+      }
+
+      DetectedWinampFormat.AutoEqTxt -> {
+        importAutoEqTxtBytes(fileName, rawBytes)
+      }
+
+      DetectedWinampFormat.PlaylistM3u,
+      DetectedWinampFormat.PlaylistPls,
+      -> {
+        val isM3u = detected == DetectedWinampFormat.PlaylistM3u
+        viewModelScope.launch {
+          val text = decodeTextBytes(rawBytes)
+          val rawEntries =
+            runCatching {
+              if (isM3u) playlistCodec.parseM3u(text) else playlistCodec.parsePls(text)
+            }.getOrDefault(emptyList())
+          val localTracks = collectAllAvailableLocalTracks()
+          val resolvedTracks = matchPlaylistEntriesToLocalTracks(rawEntries, localTracks)
+          if (resolvedTracks.isNotEmpty()) {
+            val undo = captureQueueUndoSnapshot("LOADED PLAYLIST (${resolvedTracks.size} TRACKS)")
+            audioEngine.replaceQueue(resolvedTracks, startIndex = 0, autoPlay = true)
+            val banner = "LOADED PLAYLIST: ${resolvedTracks.size} TRACKS"
+            _uiState.update {
+              it.copy(
+                isSettingsOpen = false,
+                settingsRoute = SettingsRoute.MAIN,
+                sheetMode = SheetMode.PLAYLIST,
+                selectedPlaylistIndices = emptySet(),
+                selectedLibraryTrackIds = emptySet(),
+                statusBanner = if (undo == null) banner else null,
+                queueUndoBanner = undo ?: it.queueUndoBanner,
+              )
+            }
+            showLibraryBanner(banner)
+          } else {
+            val banner = "PLAYLIST PARSED — NO MATCHING LOCAL TRACKS"
+            _uiState.update { it.copy(statusBanner = banner) }
+            showLibraryBanner(banner)
+          }
+        }
+      }
+
+      is DetectedWinampFormat.Unsupported -> {
+        _uiState.update {
+          it.copy(statusBanner = "UNSUPPORTED FILE: ${fileName.uppercase()}")
+        }
+      }
+    }
+  }
+
   private fun showLibraryBanner(message: String) {
     libraryFeedbackJob?.cancel()
     _uiState.update { it.copy(libraryFeedbackBanner = message) }
@@ -1988,8 +2212,14 @@ class DroidAmpViewModel(
   }
 
   fun confirmClearQueue() {
+    val undo = captureQueueUndoSnapshot("CLEARED QUEUE (${audioEngine.playbackState.value.queue.size} TRACKS)")
     clearPlaylist()
-    _uiState.update { it.copy(showClearQueueConfirm = false) }
+    _uiState.update {
+      it.copy(
+        showClearQueueConfirm = false,
+        queueUndoBanner = undo ?: it.queueUndoBanner,
+      )
+    }
   }
 
   fun openSavePlaylistDialog() {
@@ -2242,8 +2472,21 @@ class DroidAmpViewModel(
   fun cropSelectedPlaylistTracks() {
     val indices = _uiState.value.selectedPlaylistIndices
     if (indices.isEmpty()) return
+    val undoSnapshot = captureQueueUndoSnapshot("")
     audioEngine.cropIndices(indices)
-    _uiState.update { it.copy(selectedPlaylistIndices = emptySet()) }
+    val newSize = audioEngine.playbackState.value.queue.size
+    val croppedUndo =
+      if (undoSnapshot != null && newSize < undoSnapshot.previousQueue.size) {
+        undoSnapshot.copy(message = "CROPPED QUEUE TO $newSize TRACKS")
+      } else {
+        null
+      }
+    _uiState.update {
+      it.copy(
+        selectedPlaylistIndices = emptySet(),
+        queueUndoBanner = croppedUndo ?: it.queueUndoBanner,
+      )
+    }
   }
 
   fun clearPlaylist() {
@@ -2392,6 +2635,7 @@ class DroidAmpViewModel(
     viewModelScope.launch {
       val tracks = musicRepository.resolveFolderTracks(folderUri, recursive = true)
       if (tracks.isNotEmpty()) {
+        val undo = captureQueueUndoSnapshot("PLAYING FOLDER (${tracks.size} TRACKS)")
         audioEngine.replaceQueue(tracks, startIndex = 0, autoPlay = true)
         _uiState.update {
           it.copy(
@@ -2399,6 +2643,7 @@ class DroidAmpViewModel(
             selectedPlaylistIndices = emptySet(),
             selectedLibraryTrackIds = emptySet(),
             statusBanner = null,
+            queueUndoBanner = undo ?: it.queueUndoBanner,
           )
         }
       }
@@ -2439,12 +2684,14 @@ class DroidAmpViewModel(
     viewModelScope.launch {
       val tracks = musicRepository.resolveFolderTracks(folder.uriString, recursive = true)
       if (tracks.isNotEmpty()) {
+        val undo = captureQueueUndoSnapshot("PLAYING ${folder.name.uppercase()} (${tracks.size} TRACKS)")
         audioEngine.replaceQueue(tracks, startIndex = 0, autoPlay = true)
         _uiState.update {
           it.copy(
             sheetMode = SheetMode.PLAYLIST,
             selectedPlaylistIndices = emptySet(),
             statusBanner = null,
+            queueUndoBanner = undo ?: it.queueUndoBanner,
           )
         }
       }
@@ -2476,12 +2723,14 @@ class DroidAmpViewModel(
 
   /** ADR-009: Double-tap or inline `[▶]` replace-plays track (strict Winamp behavior). */
   fun playSingleLibraryTrack(track: AudioTrack) {
+    val undo = captureQueueUndoSnapshot("PLAYING: ${track.displayLabel.uppercase()}")
     audioEngine.replaceQueue(listOf(track), startIndex = 0, autoPlay = true)
     _uiState.update {
       it.copy(
         selectedLibraryTrackIds = emptySet(),
         sheetMode = SheetMode.PLAYLIST,
         selectedPlaylistIndices = emptySet(),
+        queueUndoBanner = undo ?: it.queueUndoBanner,
       )
     }
   }
@@ -2504,9 +2753,14 @@ class DroidAmpViewModel(
     viewModelScope.launch {
       val tracks = musicRepository.resolvePlaylistTracks(playlist.id)
       if (tracks.isNotEmpty()) {
+        val undo = captureQueueUndoSnapshot("PLAYING ${playlist.name.uppercase()} (${tracks.size})")
         audioEngine.replaceQueue(tracks, startIndex = 0, autoPlay = true)
         _uiState.update {
-          it.copy(sheetMode = SheetMode.PLAYLIST, selectedPlaylistIndices = emptySet())
+          it.copy(
+            sheetMode = SheetMode.PLAYLIST,
+            selectedPlaylistIndices = emptySet(),
+            queueUndoBanner = undo ?: it.queueUndoBanner,
+          )
         }
       }
     }
@@ -2529,12 +2783,14 @@ class DroidAmpViewModel(
       LibraryTab.FOLDERS -> {
         val selectedTracks = state.folderContents.tracks.filter { it.id in state.selectedLibraryTrackIds }
         if (selectedTracks.isNotEmpty()) {
+          val undo = captureQueueUndoSnapshot("PLAYING SELECTION (${selectedTracks.size} TRACKS)")
           audioEngine.replaceQueue(selectedTracks, startIndex = 0, autoPlay = true)
           _uiState.update {
             it.copy(
               selectedLibraryTrackIds = emptySet(),
               selectedPlaylistIndices = emptySet(),
               sheetMode = SheetMode.PLAYLIST,
+              queueUndoBanner = undo ?: it.queueUndoBanner,
             )
           }
         } else {

@@ -14,7 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-data class ProbedAudioMetadata(
+data class ProbedAudioMetadata @JvmOverloads constructor(
   val title: String? = null,
   val artist: String? = null,
   val album: String? = null,

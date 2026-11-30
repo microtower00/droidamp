@@ -8,6 +8,7 @@ import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.DspSettings
 import com.droidamp.player.domain.model.EqPreset
 import com.droidamp.player.domain.model.PlaybackState
+import com.droidamp.player.domain.model.PlaybackStatus
 import com.droidamp.player.domain.model.PlaylistSortOrder
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.storage.StartupVolumeMode
@@ -54,6 +55,20 @@ interface AudioEngineController {
   fun playTrackAt(index: Int)
 
   fun replaceQueue(tracks: List<AudioTrack>, startIndex: Int = 0, autoPlay: Boolean = true)
+  fun currentUnshuffledQueue(): List<AudioTrack> = playbackState.value.queue
+  fun restoreQueueSnapshot(
+    tracks: List<AudioTrack>,
+    unshuffledTracks: List<AudioTrack> = tracks,
+    currentIndex: Int,
+    positionMs: Long,
+    targetStatus: PlaybackStatus,
+  ) {
+    val autoPlay = targetStatus == PlaybackStatus.PLAYING
+    replaceQueue(tracks = tracks, startIndex = currentIndex, autoPlay = autoPlay)
+    if (positionMs > 0L && targetStatus != PlaybackStatus.STOPPED) {
+      seekTo(positionMs)
+    }
+  }
   fun enqueueTracks(tracks: List<AudioTrack>)
   fun removeIndices(indices: Set<Int>)
   fun cropIndices(indices: Set<Int>)

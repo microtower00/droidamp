@@ -22,17 +22,30 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run JVM unit tests & assemble debug APK
-        run: ./gradlew testDebugUnitTest assembleDebug
+      - name: Run JVM unit tests, lintRelease & assembleRelease
+        run: ./gradlew testDebugUnitTest assembleDebug --max-workers=2 --console=plain && ./gradlew assembleRelease --max-workers=2 --console=plain && ./gradlew lintRelease --max-workers=2 --console=plain
 
-      - name: Audit merged manifest for forbidden offline permissions
+      - name: Audit debug and release merged manifests for forbidden offline permissions
         run: |
-          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
-          test -f "$MANIFEST"
-          for perm in "android.permission.INTERNET" "android.permission.ACCESS_NETWORK_STATE" "android.permission.RECORD_AUDIO"; do
-            if grep -q "$perm" "$MANIFEST"; then
-              echo "ERROR: Forbidden permission found in merged manifest: $perm"
-              exit 1
-            fi
+          FORBIDDEN_PERMS=(
+            "android.permission.INTERNET"
+            "android.permission.ACCESS_NETWORK_STATE"
+            "android.permission.RECORD_AUDIO"
+            "android.permission.MODIFY_AUDIO_SETTINGS"
+            "android.permission.BLUETOOTH"
+            "android.permission.BLUETOOTH_CONNECT"
+            "android.permission.BLUETOOTH_ADMIN"
+            "android.permission.BLUETOOTH_SCAN"
+          )
+          for VARIANT_MANIFEST in \
+            "app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml" \
+            "app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"; do
+            test -f "$VARIANT_MANIFEST"
+            for perm in "${FORBIDDEN_PERMS[@]}"; do
+              if grep -q "\"$perm\"" "$VARIANT_MANIFEST"; then
+                echo "ERROR: Forbidden permission found in $VARIANT_MANIFEST: $perm"
+                exit 1
+              fi
+            done
           done
-          echo "Offline manifest audit passed (zero INTERNET, ACCESS_NETWORK_STATE, or RECORD_AUDIO)."
+          echo "Offline manifest audit passed for debug and release merged manifests."

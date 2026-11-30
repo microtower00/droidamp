@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -474,6 +475,8 @@ class Tier2StorageUiBoundaryTest {
             vm.uiState.value.folderContents.currentFolderUri != null
           }
           E2eRackDriver(composeRule).ensureSheetExpanded(SheetMode.LIBRARY)
+          DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+          composeRule.waitForIdle()
           composeRule.onNodeWithText("EMPTY FOLDER").assertIsDisplayed()
         } finally {
           uiScope.cancel()
@@ -683,7 +686,9 @@ class Tier2StorageUiBoundaryTest {
   fun f17_tier2_manifestOfflineInvariantAndMediaStoreSaveM3u8FilenameSanitization() {
     DeviceManifestVerifier.assertOfflineManifestPermissions(targetContext)
 
-    val expectedNormalizedFile = File(File(targetContext.filesDir, "playlists"), "tier2_mix.m3u8")
+    val playlistsDir = File(targetContext.filesDir, "playlists")
+    val expectedNormalizedM3u8 = File(playlistsDir, "tier2_mix.m3u8")
+    val expectedNormalizedPls = File(playlistsDir, "tier2_pls_mix.pls")
     SyntheticAudioFixtures.createCacheScope(targetContext, "t2_f17_sanitize").use { cache ->
       buildStorageStack(prefsFile(cache.rootDir)).use { stack ->
         try {
@@ -692,15 +697,23 @@ class Tier2StorageUiBoundaryTest {
             assertTrue(stack.mediaStoreRepo.saveM3u8Playlist("   ", "#EXTM3U\n").isFailure)
             assertTrue(stack.mediaStoreRepo.saveM3u8Playlist("///...", "#EXTM3U\n").isFailure)
 
-            val normalized = stack.mediaStoreRepo.saveM3u8Playlist("tier2_mix.pls", "#EXTM3U\n")
-            assertTrue("Expected normalized .pls -> .m3u8 save success", normalized.isSuccess)
-            val entry = normalized.getOrThrow()
-            assertEquals("m3u8", entry.format)
-            assertEquals("tier2_mix", entry.name)
-            assertTrue(expectedNormalizedFile.isFile)
+            val normalizedM3u = stack.mediaStoreRepo.saveM3u8Playlist("tier2_mix.M3U", "#EXTM3U\n")
+            assertTrue("Expected normalized .M3U -> .m3u8 save success", normalizedM3u.isSuccess)
+            val m3uEntry = normalizedM3u.getOrThrow()
+            assertEquals("m3u8", m3uEntry.format)
+            assertEquals("tier2_mix", m3uEntry.name)
+            assertTrue(expectedNormalizedM3u8.isFile)
+
+            val normalizedPls = stack.mediaStoreRepo.saveM3u8Playlist("tier2_pls_mix.pls", "[playlist]\nNumberOfEntries=0\n")
+            assertTrue("Expected .pls save success", normalizedPls.isSuccess)
+            val plsEntry = normalizedPls.getOrThrow()
+            assertEquals("pls", plsEntry.format)
+            assertEquals("tier2_pls_mix", plsEntry.name)
+            assertTrue(expectedNormalizedPls.isFile)
           }
         } finally {
-          expectedNormalizedFile.delete()
+          expectedNormalizedM3u8.delete()
+          expectedNormalizedPls.delete()
         }
       }
     }
@@ -715,10 +728,25 @@ class Tier2StorageUiBoundaryTest {
     E2eRackDriver.launchIsolatedRack(composeRule, startLinked = false).use { driver ->
       driver.clickEjectOnDeck()
       composeRule.onNodeWithText("DROIDAMP LIBRARY ▼").assertIsDisplayed()
-      DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).assertIsNotEnabled()
-      DroidAmpSelectors.libraryPrimaryQueueButton(composeRule).assertIsNotEnabled()
+      DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+      composeRule.waitForIdle()
+      DroidAmpSelectors.emptyFolderTitleExpanded(composeRule).assertIsDisplayed()
+      DroidAmpSelectors.selectMusicFolderButton(composeRule).assertIsDisplayed()
+      assertTrue(
+        composeRule
+          .onAllNodes(hasText("▶ PLAY", substring = true) or hasText("+ QUEUE", substring = true))
+          .fetchSemanticsNodes()
+          .isEmpty(),
+      )
 
       driver.linkFakeSafRoot()
+      DroidAmpSelectors.singleTapNode(
+        composeRule,
+        DroidAmpSelectors.libraryTrackRow(
+          composeRule,
+          "DJ Mike Llama - DroidAmp Intro (Llama Whippin' Mix)",
+        ),
+      )
       DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).assertIsEnabled()
       DroidAmpSelectors.libraryPrimaryQueueButton(composeRule).assertIsEnabled()
 
@@ -726,8 +754,13 @@ class Tier2StorageUiBoundaryTest {
       // Trigger refresh by navigating or switching tabs; linkedRoots StateFlow immediately flips hasLinkedRoots=false
       composeRule.waitForIdle()
       DroidAmpSelectors.emptyFolderTitleExpanded(composeRule).assertIsDisplayed()
-      DroidAmpSelectors.libraryPrimaryPlayButton(composeRule).assertIsNotEnabled()
-      DroidAmpSelectors.libraryPrimaryQueueButton(composeRule).assertIsNotEnabled()
+      DroidAmpSelectors.selectMusicFolderButton(composeRule).assertIsDisplayed()
+      assertTrue(
+        composeRule
+          .onAllNodes(hasText("▶ PLAY", substring = true) or hasText("+ QUEUE", substring = true))
+          .fetchSemanticsNodes()
+          .isEmpty(),
+      )
     }
   }
 
@@ -740,6 +773,8 @@ class Tier2StorageUiBoundaryTest {
       autoPlay = true,
     ).use { driver ->
       driver.ensureSheetExpanded(SheetMode.LIBRARY)
+      DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+      composeRule.waitForIdle()
       DroidAmpSelectors.libraryFolderRow(composeRule, "Electronic").performClick()
       composeRule.waitForIdle()
 
@@ -763,13 +798,19 @@ class Tier2StorageUiBoundaryTest {
       assertEquals(0, driver.engine.playbackState.value.currentIndex)
       assertEquals(PlaybackStatus.PLAYING, driver.engine.playbackState.value.status)
 
-      // Switching tabs clears selection cleanly
+      // Stepping back to Library root & switching to Playlists clears selection cleanly
+      DroidAmpSelectors.libraryParentFolderRow(composeRule).performClick()
+      composeRule.waitForIdle()
+      composeRule.onNode(hasText("[..]  BACK TO LIBRARY") and hasClickAction()).performClick()
+      composeRule.waitForIdle()
       DroidAmpSelectors.libraryPlaylistsTab(composeRule).performClick()
+      composeRule.waitForIdle()
+      composeRule.onNode(hasText("[..]  BACK TO LIBRARY") and hasClickAction()).performClick()
       composeRule.waitForIdle()
       DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("▶ PLAY").assertIsDisplayed()
       assertTrue(driver.viewModel.uiState.value.selectedLibraryTrackIds.isEmpty())
+      assertTrue(composeRule.onAllNodes(hasText("▶ PLAY", substring = true)).fetchSemanticsNodes().isEmpty())
     }
   }
 
@@ -804,27 +845,29 @@ class Tier2StorageUiBoundaryTest {
           }
           val driver = E2eRackDriver(composeRule)
           driver.ensureSheetExpanded(SheetMode.LIBRARY)
+          DroidAmpSelectors.libraryFoldersTab(composeRule).performClick()
+          composeRule.waitForIdle()
 
-          // Empty subfolder with canNavigateUp=true shows [..] PARENT FOLDER without "EMPTY FOLDER" crash
+          // Empty subfolder with canNavigateUp=true shows [..] PARENT FOLDER and "EMPTY FOLDER" cleanly
           DroidAmpSelectors.libraryFolderRow(composeRule, "EmptySub").performClick()
           composeRule.waitUntil(timeoutMillis = 3_000L) {
             vm.uiState.value.folderContents.canNavigateUp
           }
           composeRule.waitForIdle()
           DroidAmpSelectors.libraryParentFolderRow(composeRule).assertIsDisplayed()
-          assertTrue(
-            composeRule.onAllNodesWithText("EMPTY FOLDER").fetchSemanticsNodes().isEmpty(),
-          )
+          composeRule.onNodeWithText("EMPTY FOLDER").assertIsDisplayed()
           DroidAmpSelectors.libraryParentFolderRow(composeRule).performClick()
           composeRule.waitUntil(timeoutMillis = 3_000L) {
             !vm.uiState.value.folderContents.canNavigateUp
           }
           composeRule.waitForIdle()
 
-          // Empty [PLAYLISTS] tab displays "NO .M3U / .PLS PLAYLISTS FOUND"
+          // Empty [PLAYLISTS] tab displays "NO SAVED PLAYLISTS FOUND"
+          composeRule.onNode(hasText("[..]  BACK TO LIBRARY") and hasClickAction()).performClick()
+          composeRule.waitForIdle()
           DroidAmpSelectors.libraryPlaylistsTab(composeRule).performClick()
           composeRule.waitForIdle()
-          composeRule.onNodeWithText("NO .M3U / .PLS PLAYLISTS FOUND").assertIsDisplayed()
+          composeRule.onNodeWithText("NO SAVED PLAYLISTS FOUND").assertIsDisplayed()
         } finally {
           uiScope.cancel()
         }
@@ -845,10 +888,10 @@ class Tier2StorageUiBoundaryTest {
       DroidAmpSelectors.selectMusicFolderButton(composeRule).assertIsDisplayed()
 
       driver.linkFakeSafRoot()
-      // Disambiguate libraryPlButton (.onLast) vs deckPlToggleButton (.onFirst)
+      // Switch back to LIBRARY, enqueue a track, switch to PLAYLIST, and verify sheetMicroPlayButton (.onLast)
       DroidAmpSelectors.libraryPlButton(composeRule).performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
 
       // Switch back to LIBRARY, enqueue a track, switch to PLAYLIST, and verify sheetMicroPlayButton (.onLast)
       DroidAmpSelectors.playlistLibButton(composeRule).performClick()
@@ -968,7 +1011,7 @@ class Tier2StorageUiBoundaryTest {
       driver.setJumpFilterQuery("ZZZ_NO_MATCH_999")
       composeRule.onNodeWithText("NO MATCHING TRACKS").assertIsDisplayed()
       assertTrue(
-        composeRule.onAllNodesWithText("PLAYLIST EMPTY — TAP [LIB] TO ADD TRACKS")
+        composeRule.onAllNodesWithText("QUEUE EMPTY — SWIPE OR TAP LIBRARY")
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1002,12 +1045,12 @@ class Tier2StorageUiBoundaryTest {
       initialQueue = emptyList(),
     ).use { driver ->
       driver.ensureSheetExpanded(SheetMode.PLAYLIST)
-      composeRule.onNodeWithText("PLAYLIST EMPTY — TAP [LIB] TO ADD TRACKS").assertIsDisplayed()
+      composeRule.onNodeWithText("QUEUE EMPTY — SWIPE OR TAP LIBRARY").assertIsDisplayed()
 
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistListButton(composeRule),
         "LIST OPTS",
-        "SAVE .M3U8",
+        "SAVE AS PLAYLIST...",
       )
       assertTrue(driver.engine.playbackState.value.queue.isEmpty())
 
@@ -1019,7 +1062,7 @@ class Tier2StorageUiBoundaryTest {
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistMiscButton(composeRule),
         "MISC OPTS",
-        "REVERSE LIST",
+        "REVERSE QUEUE",
       )
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistMiscButton(composeRule),
@@ -1029,11 +1072,13 @@ class Tier2StorageUiBoundaryTest {
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistRemButton(composeRule),
         "REMOVE",
-        "CLEAR LIST",
+        "CLEAR QUEUE",
       )
+      composeRule.onNode(hasText("CLEAR") and hasClickAction()).performClick()
+      composeRule.waitForIdle()
 
       assertTrue(driver.engine.playbackState.value.queue.isEmpty())
-      composeRule.onNodeWithText("PLAYLIST EMPTY — TAP [LIB] TO ADD TRACKS").assertIsDisplayed()
+      composeRule.onNodeWithText("QUEUE EMPTY — SWIPE OR TAP LIBRARY").assertIsDisplayed()
     }
   }
 
@@ -1051,13 +1096,15 @@ class Tier2StorageUiBoundaryTest {
       driver.clickPlaylistMenuAction(
         DroidAmpSelectors.playlistListButton(composeRule),
         "LIST OPTS",
-        "NEW LIST",
+        "NEW QUEUE",
       )
+      composeRule.onNode(hasText("CLEAR") and hasClickAction()).performClick()
+      composeRule.waitForIdle()
 
       assertTrue(driver.engine.playbackState.value.queue.isEmpty())
       assertEquals(-1, driver.engine.playbackState.value.currentIndex)
       assertEquals(PlaybackStatus.STOPPED, driver.engine.playbackState.value.status)
-      composeRule.onNodeWithText("PLAYLIST EMPTY — TAP [LIB] TO ADD TRACKS").assertIsDisplayed()
+      composeRule.onNodeWithText("QUEUE EMPTY — SWIPE OR TAP LIBRARY").assertIsDisplayed()
     }
   }
 
@@ -1157,7 +1204,8 @@ class Tier2StorageUiBoundaryTest {
       val peekingTitle =
         composeRule
           .onNode(
-            hasText("DROIDAMP PLAYLIST ▲") or hasText("DROIDAMP LIBRARY ▲"),
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▲"),
             useUnmergedTree = true,
           )
           .assertIsDisplayed()
@@ -1175,7 +1223,10 @@ class Tier2StorageUiBoundaryTest {
       DroidAmpSelectors.peekingSheetTitleBar(composeRule).assertIsDisplayed()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1192,7 +1243,10 @@ class Tier2StorageUiBoundaryTest {
       DroidAmpSelectors.peekingSheetTitleBar(composeRule).assertIsDisplayed()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1204,7 +1258,10 @@ class Tier2StorageUiBoundaryTest {
       driver.collapseSheetByTitleTap()
       assertTrue(
         composeRule
-          .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+          .onAllNodes(
+            (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+              hasText("DROIDAMP LIBRARY ▼"),
+          )
           .fetchSemanticsNodes()
           .isEmpty(),
       )
@@ -1240,7 +1297,10 @@ class Tier2StorageUiMainActivityBoundaryTest {
     activityRule.onNodeWithText("DROIDAMP LIBRARY ▲").assertIsDisplayed()
     assertTrue(
       activityRule
-        .onAllNodes(hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"))
+        .onAllNodes(
+          (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+            hasText("DROIDAMP LIBRARY ▼"),
+        )
         .fetchSemanticsNodes()
         .isEmpty(),
     )

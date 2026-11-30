@@ -17,7 +17,7 @@ import kotlin.math.log10
 import kotlin.math.pow
 
 @OptIn(UnstableApi::class)
-class VisualizerTapProcessor(
+class VisualizerTapProcessor @JvmOverloads constructor(
   val ringBuffer: LockFreeAudioRingBuffer = LockFreeAudioRingBuffer(),
   val fft: Radix2Fft = Radix2Fft(),
   private val nanoTimeProvider: () -> Long = System::nanoTime,

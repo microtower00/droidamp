@@ -3,9 +3,12 @@ package com.droidamp.player.e2e.tier2
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -335,10 +338,14 @@ class Tier2DspBoundaryTest {
       DeviceManifestVerifier.assertZeroInAppAlbumArt(composeRule)
 
       driver.ensureSheetExpanded(SheetMode.LIBRARY)
+      composeRule.onNode(hasText("[..]  BACK TO LIBRARY") and hasClickAction()).performClick()
+      composeRule.waitForIdle()
       DroidAmpSelectors.libraryFoldersTab(composeRule).assertIsDisplayed()
       DeviceManifestVerifier.assertZeroInAppAlbumArt(composeRule)
 
-      DroidAmpSelectors.libraryPlaylistsTab(composeRule)
+      DroidAmpSelectors.libraryPlaylistsTab(composeRule).performClick()
+      composeRule.waitForIdle()
+      DeviceManifestVerifier.assertZeroInAppAlbumArt(composeRule)
       driver.ensureSheetExpanded(SheetMode.PLAYLIST)
       DeviceManifestVerifier.assertZeroInAppAlbumArt(composeRule)
     }
@@ -672,16 +679,25 @@ class Tier2DspBoundaryTest {
 
   @Test // T2-F11-4
   fun volume_coldLaunchWhilePausedNeverResetsVolume() {
+    val classicResetPrefs =
+      com.droidamp.player.storage.AppPreferences(
+        startupVolumeMode = com.droidamp.player.storage.StartupVolumeMode.CLASSIC_80_PERCENT,
+      )
     E2eRackDriver.launchIsolatedRack(
       rule = composeRule,
       initialQueue = listOf(sampleTrack()),
       autoPlay = true,
       initialVolume = 12,
+      appPreferences = classicResetPrefs,
     ).use { driver ->
       driver.clickPauseOnDeck()
       assertEquals(PlaybackStatus.PAUSED, driver.engine.playbackState.value.status)
 
-      DroidAmpViewModel(audioEngine = driver.engine, musicRepository = driver.repository)
+      DroidAmpViewModel(
+        audioEngine = driver.engine,
+        musicRepository = driver.repository,
+        appPreferencesRepository = com.droidamp.player.storage.InMemoryAppPreferencesRepository(classicResetPrefs),
+      )
       assertEquals(12, driver.engine.playbackState.value.volume)
     }
   }
@@ -970,7 +986,8 @@ class Tier2DspBoundaryTest {
         driver.engine.visualizerFrame.value.spectrumBars.any { it > 0f }
       }
 
-      // Cycle SPECTRUM -> OSCILLOSCOPE -> OFF
+      // Cycle SPECTRUM -> OSCILLOSCOPE -> VU_TRUE_PEAK -> OFF
+      driver.cycleVisualizerMode()
       driver.cycleVisualizerMode()
       driver.cycleVisualizerMode()
       assertEquals(VisualizerMode.OFF, driver.engine.playbackState.value.visualizerMode)
@@ -1087,7 +1104,7 @@ class Tier2DspBoundaryTest {
   fun uiSession_ejectAlwaysJumpsToLibraryEvenAfterRememberingPlaylistMode() {
     E2eRackDriver.launchIsolatedRack(composeRule, startLinked = true).use { driver ->
       driver.ensureSheetExpanded(SheetMode.PLAYLIST)
-      composeRule.onNodeWithText("DROIDAMP PLAYLIST ▼").assertIsDisplayed()
+      composeRule.onNode(hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)).assertIsDisplayed()
       driver.collapseSheetByTitleTap()
 
       driver.clickEjectOnDeck()

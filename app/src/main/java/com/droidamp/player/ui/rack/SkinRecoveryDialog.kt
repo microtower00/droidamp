@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
 import com.droidamp.player.interop.DetectedWinampFormat
+import com.droidamp.player.skin.ImportSlotKind
 import com.droidamp.player.skin.LocalDroidAmpSkin
 import com.droidamp.player.skin.SkinRecoveryNotice
 import com.droidamp.player.ui.components.BeveledButton
@@ -286,16 +287,28 @@ private data class WrongSlotRedirectSpec(
   val canRedirect: Boolean,
 )
 
+private fun attemptedSlotPhrase(slot: ImportSlotKind): String =
+  when (slot) {
+    ImportSlotKind.WSZ_SKIN -> "a .wsz skin"
+    ImportSlotKind.EQF_PRESET -> "an .eqf EQ preset"
+    ImportSlotKind.AUTO_EQ_TXT -> "an AutoEQ .txt profile"
+    ImportSlotKind.MIGRATION_INI -> "a winamp.ini config"
+    ImportSlotKind.MIGRATION_Q1 -> "a winamp.q1 EQ library"
+    ImportSlotKind.MIGRATION_Q2 -> "a winamp.q2 Auto-EQ table"
+    ImportSlotKind.EXTERNAL_INTENT -> "an expected DroidAmp file"
+  }
+
 private fun wrongSlotRedirectSpec(
   notice: SkinRecoveryNotice.WrongSlotFileDetected,
-): WrongSlotRedirectSpec =
-  when (val format = notice.detectedFormat) {
+): WrongSlotRedirectSpec {
+  val expectedSlot = attemptedSlotPhrase(notice.attemptedSlot)
+  return when (val format = notice.detectedFormat) {
     DetectedWinampFormat.EqfSinglePreset ->
       WrongSlotRedirectSpec(
         title = "EQ PRESET DETECTED (.EQF)",
         headline = "${notice.fileName.uppercase()} IS A WINAMP EQ PRESET",
         detail =
-          "This file contains a single 10-band Winamp Equalizer curve rather than a .wsz skin. " +
+          "This file contains a single 10-band Winamp Equalizer curve rather than $expectedSlot. " +
             "Apply it to the Equalizer and add it to PRESETS?",
         actionLabel = "APPLY PRESET",
         canRedirect = true,
@@ -306,7 +319,7 @@ private fun wrongSlotRedirectSpec(
         title = "EQ LIBRARY DETECTED (.Q1)",
         headline = "${notice.fileName.uppercase()} IS A WINAMP .Q1 LIBRARY",
         detail =
-          "This file contains a multi-preset Winamp Equalizer library (winamp.q1) rather than a .wsz skin. " +
+          "This file contains a multi-preset Winamp Equalizer library (winamp.q1) rather than $expectedSlot. " +
             "Import all presets into your Equalizer?",
         actionLabel = "IMPORT .Q1",
         canRedirect = true,
@@ -317,7 +330,7 @@ private fun wrongSlotRedirectSpec(
         title = "AUTO-EQ TABLE DETECTED (.Q2)",
         headline = "${notice.fileName.uppercase()} IS A WINAMP .Q2 TABLE",
         detail =
-          "This file contains Winamp Auto-EQ track/folder rules (winamp.q2) rather than a .wsz skin. " +
+          "This file contains Winamp Auto-EQ track/folder rules (winamp.q2) rather than $expectedSlot. " +
             "Import these Auto-EQ rules now?",
         actionLabel = "IMPORT .Q2",
         canRedirect = true,
@@ -328,7 +341,7 @@ private fun wrongSlotRedirectSpec(
         title = "WINAMP.INI CONFIG DETECTED",
         headline = "${notice.fileName.uppercase()} IS A WINAMP CONFIG",
         detail =
-          "This file contains Winamp deck, EQ, ReplayGain, and Crossfade settings rather than a .wsz skin. " +
+          "This file contains Winamp deck, EQ, ReplayGain, and Crossfade settings rather than $expectedSlot. " +
             "Apply these settings to DroidAmp?",
         actionLabel = "APPLY .INI",
         canRedirect = true,
@@ -339,7 +352,7 @@ private fun wrongSlotRedirectSpec(
         title = "AUTOEQ PROFILE DETECTED (.TXT)",
         headline = "${notice.fileName.uppercase()} IS AN AUTOEQ / PEQ CURVE",
         detail =
-          "This file contains EqualizerAPO / Oratory1990 parametric EQ bands. " +
+          "This file contains EqualizerAPO / Oratory1990 parametric EQ bands rather than $expectedSlot. " +
             "Import into Parametric EQ & enable it now?",
         actionLabel = "IMPORT PEQ",
         canRedirect = true,
@@ -350,7 +363,7 @@ private fun wrongSlotRedirectSpec(
         title = "PLAYLIST DETECTED (.M3U)",
         headline = "${notice.fileName.uppercase()} IS A .M3U PLAYLIST",
         detail =
-          "This file is an M3U/M3U8 track playlist rather than a .wsz skin. " +
+          "This file is an M3U/M3U8 track playlist rather than $expectedSlot. " +
             "Match tracks from your linked music library and load Queue?",
         actionLabel = "LOAD QUEUE",
         canRedirect = true,
@@ -361,7 +374,7 @@ private fun wrongSlotRedirectSpec(
         title = "PLAYLIST DETECTED (.PLS)",
         headline = "${notice.fileName.uppercase()} IS A .PLS PLAYLIST",
         detail =
-          "This file is a Winamp .pls playlist rather than a .wsz skin. " +
+          "This file is a Winamp .pls playlist rather than $expectedSlot. " +
             "Match tracks from your linked music library and load Queue?",
         actionLabel = "LOAD QUEUE",
         canRedirect = true,
@@ -370,7 +383,7 @@ private fun wrongSlotRedirectSpec(
     is DetectedWinampFormat.Unsupported ->
       WrongSlotRedirectSpec(
         title = "UNSUPPORTED FILE FORMAT",
-        headline = "NOT A VALID .WSZ SKIN",
+        headline = "DOES NOT MATCH ${expectedSlot.removePrefix("a ").removePrefix("an ").uppercase()}",
         detail = format.reason,
         actionLabel = "DISMISS",
         canRedirect = false,
@@ -381,12 +394,13 @@ private fun wrongSlotRedirectSpec(
         title = "SKIN ARCHIVE DETECTED (.WSZ)",
         headline = "${notice.fileName.uppercase()} IS A .WSZ SKIN",
         detail =
-          "This archive contains a ${if (format.isAugmented) "DroidAmp Augmented" else "Winamp"} skin rather than the requested file type. " +
+          "This archive contains a ${if (format.isAugmented) "DroidAmp Augmented" else "Winamp"} skin rather than $expectedSlot. " +
             "Import and apply this skin now?",
         actionLabel = "IMPORT .WSZ",
         canRedirect = true,
       )
   }
+}
 
 @Composable
 fun PlaybackRecoveryDialog(

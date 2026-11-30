@@ -93,6 +93,14 @@ interface AudioEngineGateway {
 
   fun setListener(listener: Listener?)
   fun setQueue(tracks: List<AudioTrack>, startIndex: Int, playWhenReady: Boolean)
+  fun restoreQueueAtPosition(
+    tracks: List<AudioTrack>,
+    startIndex: Int,
+    positionMs: Long,
+  ) {
+    setQueue(tracks, startIndex, playWhenReady = false)
+    if (positionMs > 0L) seekTo(positionMs)
+  }
   fun syncQueueWithoutInterrupting(tracks: List<AudioTrack>, currentIndex: Int)
   fun selectTrackAt(index: Int, playWhenReady: Boolean)
   fun play()
@@ -134,7 +142,7 @@ interface AudioEngineGateway {
  * Production [AudioEngineController] backed by [AudioEngineGateway] (connected to
  * [DroidAmpPlaybackService] on Android) and [DspPreferencesStore] for DataStore persistence.
  */
-class Media3AudioEngineController(
+class Media3AudioEngineController @JvmOverloads constructor(
   private val gateway: AudioEngineGateway,
   private val preferencesStore: DspPreferencesStore,
   private val scope: CoroutineScope,
@@ -143,6 +151,7 @@ class Media3AudioEngineController(
   private val systemAudioBridge: SystemAudioBridge = NoOpSystemAudioBridge,
   private val nowMsProvider: () -> Long = System::currentTimeMillis,
   private val random: kotlin.random.Random = kotlin.random.Random.Default,
+  private val sessionStore: PlaybackSessionStore? = null,
 ) : AudioEngineController, AudioEngineGateway.Listener, Closeable {
 
   private val _playbackState = MutableStateFlow(PlaybackState())
@@ -188,6 +197,7 @@ class Media3AudioEngineController(
   private var visualizerModeModifiedInSession = false
   private var timeDisplayModeModifiedInSession = false
   private var sessionRecoveredFromRunningService = false
+  private var queueModifiedInSession = false
 
   private var nextQueueToken: Long = 1L
   private var queueTokens: List<Long> = emptyList()
@@ -197,6 +207,10 @@ class Media3AudioEngineController(
   private var visualizerJob: Job? = null
   private var positionJob: Job? = null
   private var hydrationJob: Job? = null
+  private var debounceSessionJob: Job? = null
+  private var sessionWriterJob: Job? = null
+  private var pendingSessionSnapshot: PlaybackSessionSnapshot? = null
+  private var lastSessionSavedAtMs: Long = 0L
   private var isAppForeground = true
   private var isDeckVisible = true
   private var closed = false
@@ -255,7 +269,70 @@ class Media3AudioEngineController(
         val snapshot = preferencesStore.loadSnapshot()
         if (closed) return@launch
         applyHydratedPreferences(snapshot)
+        val savedSession = sessionStore?.load()
+        if (closed) return@launch
+        if (savedSession != null) {
+          applyHydratedSession(savedSession)
+        }
       }
+  }
+
+  private fun applyHydratedSession(saved: PlaybackSessionSnapshot) {
+    if (sessionRecoveredFromRunningService || queueModifiedInSession) return
+    val current = _playbackState.value
+    if (current.queue.isNotEmpty() || saved.queue.isEmpty()) return
+
+    val clean = saved.sanitized()
+    if (clean.queue.isEmpty()) return
+    val resolvedTokens = allocateQueueTokens(clean.queue.size)
+    val resolvedUnshuffled =
+      if (clean.unshuffledQueue.isNotEmpty()) clean.unshuffledQueue else clean.queue
+    val resolvedUnshuffledTokens =
+      matchUnshuffledTokens(
+        unshuffled = resolvedUnshuffled,
+        shuffledQueue = clean.queue,
+        shuffledTokens = resolvedTokens,
+      )
+    val safeIdx = clean.currentIndex.coerceIn(0, clean.queue.lastIndex)
+    val safePos = clean.positionMs.coerceAtLeast(0L)
+    val restoredStatus = if (safePos > 0L) PlaybackStatus.PAUSED else PlaybackStatus.STOPPED
+
+    queueTokens = resolvedTokens
+    unshuffledQueue = resolvedUnshuffled
+    unshuffledTokens = resolvedUnshuffledTokens
+    pendingShuffledNextIndex = null
+
+    _playbackState.update { state ->
+      state.copy(
+        status = restoredStatus,
+        queue = clean.queue,
+        currentIndex = safeIdx,
+        positionMs = safePos,
+      )
+    }
+    resetReplayGainForTrack(clean.queue[safeIdx])
+    gateway.restoreQueueAtPosition(clean.queue, safeIdx, safePos)
+  }
+
+  private fun matchUnshuffledTokens(
+    unshuffled: List<AudioTrack>,
+    shuffledQueue: List<AudioTrack>,
+    shuffledTokens: List<Long>,
+  ): List<Long> {
+    if (unshuffled.size == shuffledQueue.size && unshuffled == shuffledQueue) {
+      return shuffledTokens
+    }
+    val tokensByKey = HashMap<Pair<String, String>, ArrayDeque<Long>>(shuffledQueue.size * 2)
+    for (i in shuffledQueue.indices) {
+      val track = shuffledQueue[i]
+      val key = track.id to track.uriString
+      tokensByKey.getOrPut(key) { ArrayDeque() }.addLast(shuffledTokens[i])
+    }
+    return List(unshuffled.size) { i ->
+      val track = unshuffled[i]
+      val deque = tokensByKey[track.id to track.uriString]
+      if (deque != null && deque.isNotEmpty()) deque.removeFirst() else nextQueueToken++
+    }
   }
 
   private fun isSystemSyncActive(): Boolean =
@@ -336,6 +413,7 @@ class Media3AudioEngineController(
   }
 
   override fun play() {
+    queueModifiedInSession = true
     pausedByOutputDisconnect = false
     lastStatusBecamePausedByGatewayAtMs = 0L
     consecutiveTrackErrorCount = 0
@@ -353,6 +431,7 @@ class Media3AudioEngineController(
       gateway.play()
     }
     ensurePollingJobs()
+    scheduleSessionSave(immediate = true)
   }
 
   override fun pause() {
@@ -361,12 +440,14 @@ class Media3AudioEngineController(
     gateway.cancelCrossfade()
     val wasPlaying = _playbackState.value.status == PlaybackStatus.PLAYING
     if (!wasPlaying) return
+    refreshPlaybackPositionNow()
     _playbackState.update { it.copy(status = PlaybackStatus.PAUSED) }
     gateway.pause()
     positionJob?.cancel()
     positionJob = null
     // Keep visualizerJob running until readVisualizerFrame(false) decays to SILENT.
     startVisualizerPollingIfNeeded()
+    scheduleSessionSave(immediate = true)
   }
 
   override fun stop() {
@@ -382,9 +463,11 @@ class Media3AudioEngineController(
     gateway.resetVisualizer()
     _visualizerFrame.value = VisualizerFrame.SILENT
     gateway.stop()
+    scheduleSessionSave(immediate = true)
   }
 
   override fun next() {
+    queueModifiedInSession = true
     consecutiveTrackErrorCount = 0
     gateway.cancelCrossfade()
     val state = _playbackState.value
@@ -395,9 +478,11 @@ class Media3AudioEngineController(
     _playbackState.update { it.copy(currentIndex = nextIdx, positionMs = 0L) }
     resetReplayGainForTrack(state.queue[nextIdx].id)
     gateway.selectTrackAt(nextIdx, playWhenReady = playWhenReady)
+    scheduleSessionSave(immediate = true)
   }
 
   override fun previous() {
+    queueModifiedInSession = true
     consecutiveTrackErrorCount = 0
     gateway.cancelCrossfade()
     val state = _playbackState.value
@@ -406,6 +491,7 @@ class Media3AudioEngineController(
     if (livePos > PREVIOUS_RESTART_THRESHOLD_MS) {
       _playbackState.update { it.copy(positionMs = 0L) }
       gateway.seekTo(0L)
+      scheduleSessionSave(immediate = true)
       return
     }
     val prevIdx = if (state.currentIndex <= 0) state.queue.lastIndex else state.currentIndex - 1
@@ -414,9 +500,11 @@ class Media3AudioEngineController(
     _playbackState.update { it.copy(currentIndex = prevIdx, positionMs = 0L) }
     resetReplayGainForTrack(state.queue[prevIdx].id)
     gateway.selectTrackAt(prevIdx, playWhenReady = playWhenReady)
+    scheduleSessionSave(immediate = true)
   }
 
   override fun seekTo(positionMs: Long) {
+    queueModifiedInSession = true
     val state = _playbackState.value
     if (state.queue.isEmpty()) return
     gateway.cancelCrossfade()
@@ -429,9 +517,11 @@ class Media3AudioEngineController(
       }
     _playbackState.update { it.copy(positionMs = clamped) }
     gateway.seekTo(clamped)
+    scheduleSessionSave(immediate = false)
   }
 
   override fun playTrackAt(index: Int) {
+    queueModifiedInSession = true
     pausedByOutputDisconnect = false
     consecutiveTrackErrorCount = 0
     gateway.cancelCrossfade()
@@ -444,6 +534,7 @@ class Media3AudioEngineController(
     resetReplayGainForTrack(state.queue[index].id)
     gateway.selectTrackAt(index, playWhenReady = true)
     ensurePollingJobs()
+    scheduleSessionSave(immediate = true)
   }
 
   override fun replaceQueue(
@@ -451,6 +542,7 @@ class Media3AudioEngineController(
     startIndex: Int,
     autoPlay: Boolean,
   ) {
+    queueModifiedInSession = true
     pausedByOutputDisconnect = false
     consecutiveTrackErrorCount = 0
     gateway.cancelCrossfade()
@@ -476,6 +568,7 @@ class Media3AudioEngineController(
       parsedReplayGainForCurrentTrack = ReplayGainMetadata.EMPTY
       gateway.clearReplayGainIfEmpty()
       gateway.setQueue(emptyList(), -1, false)
+      scheduleSessionSave(immediate = true)
       return
     }
 
@@ -516,10 +609,65 @@ class Media3AudioEngineController(
       positionJob?.cancel()
       positionJob = null
     }
+    scheduleSessionSave(immediate = true)
+  }
+
+  override fun currentUnshuffledQueue(): List<AudioTrack> =
+    unshuffledQueue.ifEmpty { _playbackState.value.queue }
+
+  override fun restoreQueueSnapshot(
+    tracks: List<AudioTrack>,
+    unshuffledTracks: List<AudioTrack>,
+    currentIndex: Int,
+    positionMs: Long,
+    targetStatus: PlaybackStatus,
+  ) {
+    queueModifiedInSession = true
+    pausedByOutputDisconnect = false
+    consecutiveTrackErrorCount = 0
+    gateway.cancelCrossfade()
+    pendingShuffledNextIndex = null
+    if (tracks.isEmpty()) {
+      clearQueue()
+      return
+    }
+    val resolvedUnshuffled = if (unshuffledTracks.isNotEmpty()) unshuffledTracks else tracks
+    val resolvedTokens = allocateQueueTokens(tracks.size)
+    val resolvedUnshuffledTokens = matchUnshuffledTokens(resolvedUnshuffled, tracks, resolvedTokens)
+    val safeIdx = currentIndex.coerceIn(0, tracks.lastIndex)
+    val trackDuration = tracks[safeIdx].durationMs
+    val rawPos = positionMs.coerceAtLeast(0L)
+    val safePos = if (trackDuration > 0L) rawPos.coerceAtMost(trackDuration) else rawPos
+    val resolvedStatus = targetStatus
+    val effectivePos = if (resolvedStatus == PlaybackStatus.STOPPED) 0L else safePos
+
+    queueTokens = resolvedTokens
+    unshuffledQueue = resolvedUnshuffled
+    unshuffledTokens = resolvedUnshuffledTokens
+    _playbackState.update {
+      it.copy(
+        queue = tracks,
+        currentIndex = safeIdx,
+        positionMs = effectivePos,
+        status = resolvedStatus,
+      )
+    }
+    resetReplayGainForTrack(tracks[safeIdx])
+    gateway.restoreQueueAtPosition(tracks, safeIdx, effectivePos)
+    if (resolvedStatus == PlaybackStatus.PLAYING) {
+      gateway.play()
+      ensurePollingJobs()
+    } else {
+      positionJob?.cancel()
+      positionJob = null
+      syncPollingForVisibility()
+    }
+    scheduleSessionSave(immediate = true)
   }
 
   override fun enqueueTracks(tracks: List<AudioTrack>) {
     if (tracks.isEmpty()) return
+    queueModifiedInSession = true
     var updatedQueue: List<AudioTrack> = emptyList()
     var updatedIndex = -1
     var wasUnindexed = false
@@ -565,15 +713,18 @@ class Media3AudioEngineController(
     } else {
       gateway.syncQueueWithoutInterrupting(updatedQueue, updatedIndex)
     }
+    scheduleSessionSave(immediate = true)
   }
 
   override fun removeIndices(indices: Set<Int>) {
     if (indices.isEmpty()) return
+    queueModifiedInSession = true
     filterQueueIndices { it !in indices }
   }
 
   override fun cropIndices(indices: Set<Int>) {
     if (indices.isEmpty()) return
+    queueModifiedInSession = true
     filterQueueIndices { it in indices }
   }
 
@@ -657,9 +808,11 @@ class Media3AudioEngineController(
     } else {
       gateway.syncQueueWithoutInterrupting(newQueue, newIndex)
     }
+    scheduleSessionSave(immediate = true)
   }
 
   override fun clearQueue() {
+    queueModifiedInSession = true
     stop()
     pendingShuffledNextIndex = null
     unshuffledQueue = emptyList()
@@ -669,12 +822,14 @@ class Media3AudioEngineController(
     parsedReplayGainForCurrentTrack = ReplayGainMetadata.EMPTY
     gateway.clearReplayGainIfEmpty()
     gateway.setQueue(emptyList(), -1, false)
+    scheduleSessionSave(immediate = true)
   }
 
   override fun moveTrack(
     fromIndex: Int,
     toIndex: Int,
   ) {
+    queueModifiedInSession = true
     var movedQueue: List<AudioTrack>? = null
     var newIndex = -1
     _playbackState.update { state ->
@@ -704,6 +859,7 @@ class Media3AudioEngineController(
     movedQueue?.let {
       pendingShuffledNextIndex = null
       gateway.syncQueueWithoutInterrupting(it, newIndex)
+      scheduleSessionSave(immediate = true)
     }
   }
 
@@ -712,6 +868,7 @@ class Media3AudioEngineController(
     delta: Int,
   ) {
     if (indices.isEmpty() || delta == 0) return
+    queueModifiedInSession = true
     val stepDir = if (delta < 0) -1 else 1
     val steps = kotlin.math.abs(delta)
     var movedQueue: List<AudioTrack>? = null
@@ -773,10 +930,12 @@ class Media3AudioEngineController(
     movedQueue?.let {
       pendingShuffledNextIndex = null
       gateway.syncQueueWithoutInterrupting(it, newIndex)
+      scheduleSessionSave(immediate = true)
     }
   }
 
   override fun sortQueue(order: PlaylistSortOrder) {
+    queueModifiedInSession = true
     var updatedQueue: List<AudioTrack> = emptyList()
     var updatedIndex = -1
     _playbackState.update { state ->
@@ -830,9 +989,11 @@ class Media3AudioEngineController(
     }
     pendingShuffledNextIndex = null
     gateway.syncQueueWithoutInterrupting(updatedQueue, updatedIndex)
+    scheduleSessionSave(immediate = true)
   }
 
   override fun reverseQueue() {
+    queueModifiedInSession = true
     var updatedQueue: List<AudioTrack> = emptyList()
     var updatedIndex = -1
     _playbackState.update { state ->
@@ -854,9 +1015,11 @@ class Media3AudioEngineController(
     }
     pendingShuffledNextIndex = null
     gateway.syncQueueWithoutInterrupting(updatedQueue, updatedIndex)
+    scheduleSessionSave(immediate = true)
   }
 
   override fun randomizeQueue() {
+    queueModifiedInSession = true
     var updatedQueue: List<AudioTrack>? = null
     var updatedIndex = -1
     _playbackState.update { state ->
@@ -873,6 +1036,7 @@ class Media3AudioEngineController(
     updatedQueue?.let {
       pendingShuffledNextIndex = null
       gateway.syncQueueWithoutInterrupting(it, updatedIndex)
+      scheduleSessionSave(immediate = true)
     }
   }
 
@@ -1134,6 +1298,10 @@ class Media3AudioEngineController(
     }
     gateway.setShuffleEnabled(nextShuffle)
     persistAsync { preferencesStore.saveShuffle(nextShuffle) }
+    if (updatedQueue != null) {
+      queueModifiedInSession = true
+      scheduleSessionSave(immediate = true)
+    }
   }
 
   private fun shuffleParallel(
@@ -1303,7 +1471,17 @@ class Media3AudioEngineController(
     this.isAppForeground = isAppForeground
     this.isDeckVisible = isDeckVisible
     pushVisualizerConfig()
-    if (foregroundChanged && isAppForeground && _playbackState.value.status == PlaybackStatus.PLAYING) {
+    if (foregroundChanged && !isAppForeground) {
+      if (sessionStore != null && _playbackState.value.queue.isNotEmpty()) {
+        val savePos =
+          if (_playbackState.value.status == PlaybackStatus.PLAYING) {
+            gateway.currentPositionMs().coerceAtLeast(0L)
+          } else {
+            _playbackState.value.positionMs
+          }
+        scheduleSessionSave(immediate = true, overridePositionMs = savePos)
+      }
+    } else if (foregroundChanged && isAppForeground && _playbackState.value.status == PlaybackStatus.PLAYING) {
       refreshPlaybackPositionNow()
       positionJob?.cancel()
       positionJob = null
@@ -1385,10 +1563,12 @@ class Media3AudioEngineController(
       ensurePollingJobs()
     } else if (!isPlaying && currentStatus == PlaybackStatus.PLAYING) {
       lastStatusBecamePausedByGatewayAtMs = nowMsProvider()
+      refreshPlaybackPositionNow()
       _playbackState.update { it.copy(status = PlaybackStatus.PAUSED) }
       positionJob?.cancel()
       positionJob = null
       startVisualizerPollingIfNeeded()
+      scheduleSessionSave(immediate = true)
     }
   }
 
@@ -1457,6 +1637,7 @@ class Media3AudioEngineController(
     pendingShuffledNextIndex = null
     _playbackState.update { it.copy(currentIndex = resolvedIndex, positionMs = 0L) }
     resetReplayGainForTrack(state.queue[resolvedIndex].id)
+    scheduleSessionSave(immediate = true)
   }
 
   override fun onAudioFormatUpdated(
@@ -1555,6 +1736,7 @@ class Media3AudioEngineController(
     }
     resetReplayGainForTrack(newTrack.id)
     ensurePollingJobs()
+    scheduleSessionSave(immediate = true)
   }
 
   override fun onRemoteTransportAction(action: RemoteTransportAction) {
@@ -1611,6 +1793,7 @@ class Media3AudioEngineController(
         gateway.seekTo(0L)
         gateway.play()
         ensurePollingJobs()
+        scheduleSessionSave(immediate = true)
       }
       RepeatMode.ALL -> {
         val nextIdx = computeManualNextIndex(state)
@@ -1621,6 +1804,7 @@ class Media3AudioEngineController(
         resetReplayGainForTrack(state.queue[nextIdx].id)
         gateway.selectTrackAt(nextIdx, playWhenReady = true)
         ensurePollingJobs()
+        scheduleSessionSave(immediate = true)
       }
       RepeatMode.OFF -> {
         if (!gateway.managesPlaylistTransitions && state.currentIndex < state.queue.lastIndex) {
@@ -1632,6 +1816,7 @@ class Media3AudioEngineController(
           resetReplayGainForTrack(state.queue[nextIdx].id)
           gateway.selectTrackAt(nextIdx, playWhenReady = true)
           ensurePollingJobs()
+          scheduleSessionSave(immediate = true)
         } else {
           stop()
         }
@@ -1756,6 +1941,12 @@ class Media3AudioEngineController(
           if (isAppForeground && clampedPos != state.positionMs) {
             _playbackState.update { it.copy(positionMs = clampedPos) }
           }
+          if (sessionStore != null &&
+            state.queue.isNotEmpty() &&
+            nowMsProvider() - lastSessionSavedAtMs >= SESSION_CHECKPOINT_INTERVAL_MS
+          ) {
+            scheduleSessionSave(immediate = true, overridePositionMs = clampedPos)
+          }
           val dsp = _dspSettings.value
           if (dsp.crossfadeSeconds > 0) {
             val nextCandidate = resolveNextCandidateForCrossfade(state)
@@ -1819,6 +2010,50 @@ class Media3AudioEngineController(
     scope.launch { block() }
   }
 
+  private fun scheduleSessionSave(
+    immediate: Boolean,
+    overridePositionMs: Long? = null,
+  ) {
+    val store = sessionStore ?: return
+    if (closed) return
+    val state = _playbackState.value
+    pendingSessionSnapshot =
+      PlaybackSessionSnapshot(
+        queue = state.queue,
+        unshuffledQueue =
+          if (unshuffledQueue.isNotEmpty() || state.queue.isEmpty()) unshuffledQueue else state.queue,
+        currentIndex = state.currentIndex,
+        positionMs = (overridePositionMs ?: state.positionMs).coerceAtLeast(0L),
+        savedAtEpochMs = nowMsProvider(),
+      )
+    if (immediate) {
+      debounceSessionJob?.cancel()
+      debounceSessionJob = null
+      triggerSessionWriter(store)
+    } else if (debounceSessionJob?.isActive != true) {
+      debounceSessionJob =
+        scope.launch {
+          delay(SESSION_SAVE_DEBOUNCE_MS)
+          debounceSessionJob = null
+          triggerSessionWriter(store)
+        }
+    }
+  }
+
+  private fun triggerSessionWriter(store: PlaybackSessionStore) {
+    if (closed || sessionWriterJob?.isActive == true) return
+    sessionWriterJob =
+      scope.launch {
+        while (!closed) {
+          val snap = pendingSessionSnapshot ?: break
+          pendingSessionSnapshot = null
+          store.save(snap)
+          lastSessionSavedAtMs = nowMsProvider()
+        }
+        sessionWriterJob = null
+      }
+  }
+
   internal suspend fun awaitInitialHydration() {
     hydrationJob?.join()
   }
@@ -1833,9 +2068,14 @@ class Media3AudioEngineController(
     hydrationJob?.cancel()
     positionJob?.cancel()
     visualizerJob?.cancel()
+    debounceSessionJob?.cancel()
+    sessionWriterJob?.cancel()
     hydrationJob = null
     positionJob = null
     visualizerJob = null
+    debounceSessionJob = null
+    sessionWriterJob = null
+    pendingSessionSnapshot = null
     gateway.cancelCrossfade()
     gateway.setListener(null)
     gateway.release()
@@ -1849,13 +2089,17 @@ class Media3AudioEngineController(
     const val POSITION_POLL_INTERVAL_MS = 100L
     const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
     const val SYSTEM_VOLUME_ECHO_WINDOW_MS = 350L
+    const val SESSION_CHECKPOINT_INTERVAL_MS = 5_000L
+    private const val SESSION_SAVE_DEBOUNCE_MS = 250L
     private const val GATEWAY_NOISY_PAUSE_WINDOW_MS = 1_500L
 
+    @JvmOverloads
     fun create(
       context: Context,
       scope: CoroutineScope,
       preferencesStore: DspPreferencesStore = DspPreferencesStore.create(context),
       systemAudioBridge: SystemAudioBridge = AndroidSystemAudioBridge(context),
+      sessionStore: PlaybackSessionStore = PlaybackSessionStore.create(context),
     ): Media3AudioEngineController {
       val gateway = ServiceBindingAudioEngineGateway(context.applicationContext)
       return Media3AudioEngineController(
@@ -1863,6 +2107,7 @@ class Media3AudioEngineController(
         preferencesStore = preferencesStore,
         scope = scope,
         systemAudioBridge = systemAudioBridge,
+        sessionStore = sessionStore,
       )
     }
   }
@@ -1900,6 +2145,7 @@ internal class ServiceBindingAudioEngineGateway(
   private var pendingHandleNoisy: Boolean? = null
   private var pendingLowLatencyAudioBuffer: Boolean? = null
   private var pendingQueue: Triple<List<AudioTrack>, Int, Boolean>? = null
+  private var pendingRestorePositionMs: Long? = null
   private var pendingSeekMs: Long? = null
   private var pendingPlayRequest = false
 
@@ -1974,7 +2220,12 @@ internal class ServiceBindingAudioEngineGateway(
     pendingLowLatencyAudioBuffer?.let(gateway::setLowLatencyAudioBuffer)
     pendingQueue?.let { (tracks, startIdx, autoPlay) ->
       if (autoPlay) ensureForegroundServiceStarted()
-      gateway.setQueue(tracks, startIdx, autoPlay)
+      val restorePos = pendingRestorePositionMs
+      if (!autoPlay && restorePos != null) {
+        gateway.restoreQueueAtPosition(tracks, startIdx, restorePos)
+      } else {
+        gateway.setQueue(tracks, startIdx, autoPlay)
+      }
     }
     pendingSeekMs?.let(gateway::seekTo)
     if (pendingPlayRequest) {
@@ -1982,6 +2233,7 @@ internal class ServiceBindingAudioEngineGateway(
       gateway.play()
     }
     pendingQueue = null
+    pendingRestorePositionMs = null
     pendingSeekMs = null
     pendingPlayRequest = false
   }
@@ -2003,6 +2255,24 @@ internal class ServiceBindingAudioEngineGateway(
       delegate.setQueue(tracks, startIndex, playWhenReady)
     } else {
       pendingQueue = Triple(tracks, startIndex, playWhenReady)
+      pendingRestorePositionMs = null
+      pendingSeekMs = null
+      pendingPlayRequest = false
+      ensureBound()
+    }
+  }
+
+  override fun restoreQueueAtPosition(
+    tracks: List<AudioTrack>,
+    startIndex: Int,
+    positionMs: Long,
+  ) {
+    val delegate = serviceDelegate
+    if (delegate != null) {
+      delegate.restoreQueueAtPosition(tracks, startIndex, positionMs)
+    } else {
+      pendingQueue = Triple(tracks, startIndex, false)
+      pendingRestorePositionMs = positionMs.coerceAtLeast(0L)
       pendingSeekMs = null
       pendingPlayRequest = false
       ensureBound()
@@ -2029,6 +2299,7 @@ internal class ServiceBindingAudioEngineGateway(
     if (playWhenReady) ensureForegroundServiceStarted()
     serviceDelegate?.selectTrackAt(index, playWhenReady) ?: run {
       pendingQueue = pendingQueue?.let { Triple(it.first, index, playWhenReady) }
+      pendingRestorePositionMs = null
       pendingPlayRequest = playWhenReady
       ensureBound()
     }
@@ -2122,7 +2393,8 @@ internal class ServiceBindingAudioEngineGateway(
     serviceDelegate?.clearClipIndicator()
   }
 
-  override fun currentPositionMs(): Long = serviceDelegate?.currentPositionMs() ?: 0L
+  override fun currentPositionMs(): Long =
+    serviceDelegate?.currentPositionMs() ?: pendingSeekMs ?: pendingRestorePositionMs ?: 0L
 
   override fun currentDurationMs(): Long = serviceDelegate?.currentDurationMs() ?: 0L
 

@@ -40,6 +40,24 @@ class DroidAmpDspChain(
   val visualizerTapProcessor: VisualizerTapProcessor = VisualizerTapProcessor(),
   val outputDitherProcessor: OutputDitherProcessor = OutputDitherProcessor(),
 ) {
+  @Suppress("unused")
+  constructor(
+    replayGainProcessor: ReplayGainProcessor,
+    eqProcessor: WinampTenBandEqProcessor,
+    volumeBalanceProcessor: VolumeBalanceProcessor,
+    visualizerTapProcessor: VisualizerTapProcessor,
+  ) : this(
+    floatNormalizerProcessor = FloatPipelineNormalizerProcessor(),
+    replayGainProcessor = replayGainProcessor,
+    parametricEqProcessor = ParametricEqProcessor(),
+    eqProcessor = eqProcessor,
+    bs2bCrossfeedProcessor = Bs2bCrossfeedProcessor(),
+    volumeBalanceProcessor = volumeBalanceProcessor,
+    softKneeLimiterProcessor = SoftKneeLimiterProcessor(),
+    visualizerTapProcessor = visualizerTapProcessor,
+    outputDitherProcessor = OutputDitherProcessor(),
+  )
+
   @Volatile private var latestSettings: DspSettings = DspSettings()
   @Volatile private var latestEqState: EqualizerState = EqualizerState()
   @Volatile private var latestPeqState: ParametricEqState = ParametricEqState()

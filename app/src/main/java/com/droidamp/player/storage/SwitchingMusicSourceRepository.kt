@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
  * [storageBackend], [linkedRoots], [managedSafFolders], and [LibraryMetadataCache]
  * synchronized with [StoragePreferencesStore].
  */
-class SwitchingMusicSourceRepository(
+class SwitchingMusicSourceRepository @JvmOverloads constructor(
   private val safRepository: SafMusicSourceRepository,
   private val mediaStoreRepository: MediaStoreMusicSourceRepository,
   private val preferencesStore: StoragePreferencesStore,

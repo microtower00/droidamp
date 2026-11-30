@@ -50,12 +50,16 @@ object DroidAmpSelectors {
 
   fun peekingSheetTitleBar(rule: ComposeTestRule): SemanticsNodeInteraction =
     rule.onNode(
-      hasText("DROIDAMP PLAYLIST ▲") or hasText("DROIDAMP LIBRARY ▲"),
+      (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▲", substring = true)) or
+        hasText("DROIDAMP PLAYLIST ▲") or
+        hasText("DROIDAMP LIBRARY ▲"),
     )
 
   fun expandedSheetTitleBar(rule: ComposeTestRule): SemanticsNodeInteraction =
     rule.onNode(
-      hasText("DROIDAMP PLAYLIST ▼") or hasText("DROIDAMP LIBRARY ▼"),
+      (hasText("DROIDAMP QUEUE (", substring = true) and hasText("▼", substring = true)) or
+        hasText("DROIDAMP PLAYLIST ▼") or
+        hasText("DROIDAMP LIBRARY ▼"),
     )
 
   fun clockButton(rule: ComposeTestRule): SemanticsNodeInteraction =
@@ -104,22 +108,22 @@ object DroidAmpSelectors {
   // --- Main Deck Transport & Mode Toggles (Always .onFirst() with hasClickAction()) ---
 
   fun deckPrevButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("|<") and hasClickAction()).onFirst()
+    rule.onAllNodes(hasContentDescription("Previous track") and hasClickAction()).onFirst()
 
   fun deckPlayButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("▶") and hasClickAction()).onFirst()
+    rule.onAllNodes(hasContentDescription("Play") and hasClickAction()).onFirst()
 
   fun deckPauseButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("||") and hasClickAction()).onFirst()
+    rule.onAllNodes(hasContentDescription("Pause") and hasClickAction()).onFirst()
 
   fun deckStopButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("■") and hasClickAction()).onFirst()
+    rule.onAllNodes(hasContentDescription("Stop") and hasClickAction()).onFirst()
 
   fun deckNextButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText(">|") and hasClickAction()).onFirst()
+    rule.onAllNodes(hasContentDescription("Next track") and hasClickAction()).onFirst()
 
   fun deckEjectButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("⏏") and hasClickAction())
+    rule.onNode(hasContentDescription("Open library") and hasClickAction())
 
   fun shuffleButton(rule: ComposeTestRule): SemanticsNodeInteraction =
     rule.onNode(hasText("SHUFFLE") and hasClickAction())
@@ -133,7 +137,7 @@ object DroidAmpSelectors {
     rule.onNode(hasText("EQ") and hasClickAction())
 
   fun deckPlToggleButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("PL") and hasClickAction()).onFirst()
+    rule.onAllNodes(hasText("QUEUE") and hasClickAction()).onFirst()
 
   // --- Equalizer Controls ---
 
@@ -165,29 +169,29 @@ object DroidAmpSelectors {
     rule.onAllNodesWithText("NO MUSIC FOLDER LINKED").onLast()
 
   fun selectMusicFolderButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("[ SELECT MUSIC FOLDER ]") and hasClickAction())
+    rule.onNode(hasText("SELECT MUSIC FOLDER") and hasClickAction())
 
   // --- Expanded Sheet Micro-Transport Bar (.onLast() when sheet expanded) ---
 
   fun sheetMicroPrevButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("|<") and hasClickAction()).onLast()
+    rule.onAllNodes(hasContentDescription("Previous track") and hasClickAction()).onLast()
 
   fun sheetMicroPlayButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("▶") and hasClickAction()).onLast()
+    rule.onAllNodes(hasContentDescription("Play") and hasClickAction()).onLast()
 
   fun sheetMicroPauseButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("||") and hasClickAction()).onLast()
+    rule.onAllNodes(hasContentDescription("Pause") and hasClickAction()).onLast()
 
   fun sheetMicroStopButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("■") and hasClickAction()).onLast()
+    rule.onAllNodes(hasContentDescription("Stop") and hasClickAction()).onLast()
 
   fun sheetMicroNextButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText(">|") and hasClickAction()).onLast()
+    rule.onAllNodes(hasContentDescription("Next track") and hasClickAction()).onLast()
 
   // --- Playlist Editor Controls ---
 
   fun playlistLibButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("LIB") and hasClickAction())
+    rule.onNode(hasText("LIBRARY") and hasClickAction())
 
   fun playlistRemButton(rule: ComposeTestRule): SemanticsNodeInteraction =
     rule.onNode(hasText("REM") and hasClickAction())
@@ -202,7 +206,7 @@ object DroidAmpSelectors {
     rule.onNode(hasSetTextAction())
 
   fun jumpFilterCloseButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("X") and hasClickAction())
+    rule.onNode((hasText("×") or hasText("X")) and hasClickAction())
 
   fun playlistRow(rule: ComposeTestRule, trackDisplayLabel: String): SemanticsNodeInteraction =
     rule.onNode(hasText(trackDisplayLabel) and hasClickAction() and !hasSetTextAction())
@@ -220,19 +224,19 @@ object DroidAmpSelectors {
   // --- Library Browser Controls ---
 
   fun libraryFoldersTab(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("FOLDERS") and hasClickAction())
+    rule.onNode((hasText("> [DIR] FOLDERS") or hasText("FOLDERS")) and hasClickAction())
 
   fun libraryPlaylistsTab(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("PLAYLISTS") and hasClickAction())
+    rule.onNode((hasText("> [LST] PLAYLISTS") or hasText("PLAYLISTS")) and hasClickAction())
 
   fun libraryPlButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onAllNodes(hasText("PL") and hasClickAction()).onLast()
+    rule.onNode(hasText("QUEUE (", substring = true) and hasClickAction())
 
   fun libraryPrimaryPlayButton(rule: ComposeTestRule): SemanticsNodeInteraction =
     rule.onNode(hasText("▶ PLAY", substring = true) and hasClickAction())
 
   fun libraryPrimaryQueueButton(rule: ComposeTestRule): SemanticsNodeInteraction =
-    rule.onNode(hasText("+ QUEUE") and hasClickAction())
+    rule.onNode(hasText("+ QUEUE", substring = true) and hasClickAction())
 
   fun libraryParentFolderRow(rule: ComposeTestRule): SemanticsNodeInteraction =
     rule.onNode(hasText("[..]  PARENT FOLDER") and hasClickAction())

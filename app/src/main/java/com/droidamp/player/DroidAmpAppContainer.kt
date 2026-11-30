@@ -10,6 +10,8 @@ import com.droidamp.player.audio.audiophile.ParametricEqStore
 import com.droidamp.player.audio.audiophile.PcmTrackLoudnessScanner
 import com.droidamp.player.audio.service.DspPreferencesStore
 import com.droidamp.player.audio.service.Media3AudioEngineController
+import com.droidamp.player.audio.service.PlaybackSessionStore
+import com.droidamp.player.diagnostics.DroidAmpDiagnostics
 import com.droidamp.player.domain.contract.AudioEngineController
 import com.droidamp.player.domain.contract.AutoEqPresetResolver
 import com.droidamp.player.domain.contract.EqfCodec
@@ -62,12 +64,18 @@ class DroidAmpAppContainer private constructor(
 ) {
   val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+  init {
+    DroidAmpDiagnostics.install(appContext)
+  }
+
   val dspPreferencesStore: DspPreferencesStore = DspPreferencesStore.create(appContext)
+  val playbackSessionStore: PlaybackSessionStore = PlaybackSessionStore.create(appContext)
   val audioEngine: AudioEngineController =
     Media3AudioEngineController.create(
       context = appContext,
       scope = appScope,
       preferencesStore = dspPreferencesStore,
+      sessionStore = playbackSessionStore,
     )
 
   val storagePreferencesStore: StoragePreferencesStore = StoragePreferencesStore.create(appContext)

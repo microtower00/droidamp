@@ -1,13 +1,12 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Allowlist only portable user customizations (skins, EQ/PEQ presets, app/DSP/skin prefs).
+         Everything outside this allowlist (library_cache/, session/, diagnostics/,
+         and device-bound datastore/droidamp_storage_prefs.preferences_pb) is automatically excluded. -->
+    <include domain="file" path="skins/" />
+    <include domain="file" path="eq/" />
+    <include domain="file" path="audiophile/" />
+    <include domain="file" path="datastore/droidamp_app_prefs.preferences_pb" />
+    <include domain="file" path="datastore/droidamp_dsp_prefs.preferences_pb" />
+    <include domain="file" path="datastore/droidamp_skin_prefs.preferences_pb" />
 </full-backup-content>
