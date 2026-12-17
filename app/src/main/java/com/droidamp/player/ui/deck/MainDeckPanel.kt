@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -298,7 +299,10 @@ fun MainDeckPanel(
               Row(
                 modifier =
                   if (AudiophileFeatureFlags.ENABLE_SIGNAL_PATH_INSPECTOR) {
-                    Modifier.clickable {
+                    Modifier.clickable(
+                      role = Role.Button,
+                      onClickLabel = "Inspect signal path",
+                    ) {
                       droidHaptics.performSwitchClick()
                       onSignalPathClick()
                     }
@@ -653,7 +657,10 @@ private fun ClipIndicatorOverlay(
     modifier =
       modifier
         .background(Color(0xDDAA1111))
-        .clickable {
+        .clickable(
+          role = Role.Button,
+          onClickLabel = "Clear clip indicator",
+        ) {
           droidHaptics.performSwitchClick()
           onClearClipIndicator()
         }

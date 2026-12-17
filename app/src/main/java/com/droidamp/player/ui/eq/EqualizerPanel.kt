@@ -201,6 +201,7 @@ fun EqualizerPanel(
               )
               BeveledButton(
                 label = "×",
+                contentDescription = "Cancel",
                 modifier = Modifier.width(28.dp).height(28.dp),
                 contentPadding = PaddingValues(0.dp),
                 onClick = { namingConflict = PresetConflictType.NONE },
@@ -264,6 +265,7 @@ fun EqualizerPanel(
               )
               BeveledButton(
                 label = "×",
+                contentDescription = "Cancel",
                 modifier = Modifier.width(28.dp).height(28.dp),
                 contentPadding = PaddingValues(0.dp),
                 onClick = {

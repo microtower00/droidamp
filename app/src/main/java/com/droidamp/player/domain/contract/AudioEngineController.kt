@@ -118,4 +118,5 @@ interface AudioEngineController {
   fun setLowLatencyAudioBuffer(enabled: Boolean) {}
   fun removeTrackByUri(uriString: String) {}
   fun dismissPlaybackRecoveryNotice() {}
+  fun refreshMediaNotification() {}
 }

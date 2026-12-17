@@ -19,3 +19,5 @@ local.properties
 /*.wsz
 /benchmarks/latest.json
 /benchmarks/device_*.json
+__pycache__/
+*.pyc

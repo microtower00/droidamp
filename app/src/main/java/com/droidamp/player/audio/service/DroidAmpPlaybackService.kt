@@ -28,12 +28,19 @@ import com.droidamp.player.MainActivity
 import com.droidamp.player.R
 import com.droidamp.player.audio.audiophile.AndroidUsbDacAudioRouter
 import com.droidamp.player.audio.audiophile.ParametricEqState
+import com.droidamp.player.audio.audiophile.ParametricEqStore
 import com.droidamp.player.audio.audiophile.UsbDacAudioRouter
 import com.droidamp.player.audio.audiophile.UsbDacRouteStatus
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.audio.dsp.ReplayGainTagParser
 import com.droidamp.player.diagnostics.DroidAmpDiagnostics
+import com.droidamp.player.interop.FileByteStoreGateway
+import com.droidamp.player.storage.AudioBufferMode
 import com.droidamp.player.storage.AudioMetadataExtractor
+import com.droidamp.player.storage.AppPreferences
+import com.droidamp.player.storage.AppPreferencesStore
+import com.droidamp.player.storage.StartupVolumeMode
+import com.droidamp.player.storage.VolumeKeyMode
 import com.droidamp.player.domain.model.AudioTrack
 import com.droidamp.player.domain.model.ChannelMode
 import com.droidamp.player.domain.model.DspSettings
@@ -45,13 +52,58 @@ import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.VisualizerMode
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
+
+internal data class ColdPlaybackConfiguration(
+  val dspSettings: DspSettings,
+  val equalizer: EqualizerState,
+  val parametricEq: ParametricEqState,
+  val volume: Int,
+  val balance: Int,
+  val repeatMode: RepeatMode,
+  val shuffle: Boolean,
+  val handleAudioBecomingNoisy: Boolean,
+  val lowLatencyAudioBuffer: Boolean,
+)
+
+internal fun resolveColdPlaybackConfiguration(
+  dspSnapshot: DspPreferencesSnapshot,
+  appPrefs: AppPreferences,
+  parametricEq: ParametricEqState,
+): ColdPlaybackConfiguration {
+  val safeAppPrefs = appPrefs.sanitized()
+  val resolvedVolume =
+    if (safeAppPrefs.volumeKeyMode == VolumeKeyMode.SYNC_SYSTEM) {
+      PlaybackState.MAX_VOLUME
+    } else {
+      when (safeAppPrefs.startupVolumeMode) {
+        StartupVolumeMode.REMEMBER_LAST ->
+          dspSnapshot.volume.coerceIn(PlaybackState.MIN_VOLUME, PlaybackState.MAX_VOLUME)
+        StartupVolumeMode.CLASSIC_80_PERCENT -> PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME
+      }
+    }
+  return ColdPlaybackConfiguration(
+    dspSettings = dspSnapshot.dspSettings.sanitized(),
+    equalizer = dspSnapshot.equalizer,
+    parametricEq = parametricEq.sanitized(),
+    volume = resolvedVolume,
+    balance = dspSnapshot.balance.coerceIn(PlaybackState.MIN_BALANCE, PlaybackState.MAX_BALANCE),
+    repeatMode = dspSnapshot.repeatMode,
+    shuffle = dspSnapshot.shuffle,
+    handleAudioBecomingNoisy = safeAppPrefs.pauseOnDisconnect,
+    lowLatencyAudioBuffer = safeAppPrefs.audioBufferMode == AudioBufferMode.LOW_LATENCY,
+  )
+}
 
 /**
  * Foreground Media3 [MediaSessionService] hosting dual [ExoPlayer] decks (each with its own
@@ -94,6 +146,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
 
   private var gatewayListener: AudioEngineGateway.Listener? = null
   private var currentTracks: List<AudioTrack> = emptyList()
+  private var resumedUnshuffledTracks: List<AudioTrack> = emptyList()
   private var currentMediaItems: List<MediaItem> = emptyList()
   private var currentDspSettings: DspSettings = DspSettings()
   private var currentEqualizerState: EqualizerState = EqualizerState()
@@ -112,6 +165,17 @@ class DroidAmpPlaybackService : MediaSessionService() {
   private var currentSampleRateHz: Int = 44_100
   private var currentBitDepth: Int = 0
   private var currentChannelCount: Int = 2
+
+  private var hasClientDspSettings: Boolean = false
+  private var hasClientEqState: Boolean = false
+  private var hasClientPeqState: Boolean = false
+  private var hasClientVolume: Boolean = false
+  private var hasClientBalance: Boolean = false
+  private var hasClientRepeatMode: Boolean = false
+  private var hasClientShuffle: Boolean = false
+  private var hasClientHandleNoisy: Boolean = false
+  private var hasClientLowLatency: Boolean = false
+  private val persistedHydrationDeferred = CompletableDeferred<Unit>()
 
   private var artworkJob: Job? = null
   @Volatile
@@ -273,6 +337,91 @@ class DroidAmpPlaybackService : MediaSessionService() {
         .build()
     mediaSession = createdSession
     addSession(createdSession)
+    hydratePersistedAudioPreferencesAsync()
+  }
+
+  private fun hydratePersistedAudioPreferencesAsync() {
+    serviceScope.launch {
+      try {
+        val loaded =
+          withContext(Dispatchers.IO) {
+            val dspSnapshot = DspPreferencesStore.create(applicationContext).loadSnapshot()
+            val appPrefs = AppPreferencesStore.create(applicationContext).loadPreferences()
+            val peqStore =
+              ParametricEqStore(
+                gateway = FileByteStoreGateway { File(applicationContext.filesDir, "audiophile") },
+                ioDispatcher = Dispatchers.IO,
+              )
+            peqStore.ensureLoaded()
+            resolveColdPlaybackConfiguration(
+              dspSnapshot = dspSnapshot,
+              appPrefs = appPrefs,
+              parametricEq = peqStore.activeState.value,
+            )
+          }
+
+        if (!hasClientDspSettings) {
+          currentDspSettings = loaded.dspSettings
+          chain0.applyDspSettings(loaded.dspSettings)
+          chain1.applyDspSettings(loaded.dspSettings)
+          crossfadeController.updateSettings(effectiveCrossfadeDspSettings())
+        }
+        if (!hasClientEqState) {
+          currentEqualizerState = loaded.equalizer
+          chain0.applyEqualizerState(loaded.equalizer)
+          chain1.applyEqualizerState(loaded.equalizer)
+        }
+        if (!hasClientPeqState) {
+          currentParametricEqState = loaded.parametricEq
+          chain0.applyParametricEqState(loaded.parametricEq)
+          chain1.applyParametricEqState(loaded.parametricEq)
+        }
+        if (!hasClientVolume) {
+          currentVolume = loaded.volume
+          chain0.setVolume(loaded.volume)
+          chain1.setVolume(loaded.volume)
+        }
+        if (!hasClientBalance) {
+          currentBalance = loaded.balance
+          chain0.setBalance(loaded.balance)
+          chain1.setBalance(loaded.balance)
+        }
+        if (!hasClientRepeatMode) {
+          currentRepeatMode = loaded.repeatMode
+          val m3Mode = toMedia3RepeatMode(loaded.repeatMode)
+          player0.repeatMode = m3Mode
+          player1.repeatMode = m3Mode
+        }
+        if (!hasClientShuffle) {
+          currentShuffle = loaded.shuffle
+          player0.shuffleModeEnabled = false
+          player1.shuffleModeEnabled = false
+        }
+        if (!hasClientHandleNoisy) {
+          currentHandleAudioBecomingNoisy = loaded.handleAudioBecomingNoisy
+          player0.setHandleAudioBecomingNoisy(loaded.handleAudioBecomingNoisy)
+          player1.setHandleAudioBecomingNoisy(loaded.handleAudioBecomingNoisy)
+        }
+        if (!hasClientLowLatency && currentLowLatencyAudioBuffer != loaded.lowLatencyAudioBuffer) {
+          currentLowLatencyAudioBuffer = loaded.lowLatencyAudioBuffer
+          if (player0.mediaItemCount == 0 && player1.mediaItemCount == 0) {
+            rebuildAudioDecksPreservingPlayback()
+          }
+        }
+        if (!hasClientDspSettings) {
+          refreshUsbDacRoute()
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        DroidAmpDiagnostics.recordBreadcrumb(
+          "AUDIO_SVC",
+          "Cold preference hydration failed: ${t.javaClass.simpleName}: ${t.message.orEmpty()}",
+        )
+      } finally {
+        persistedHydrationDeferred.complete(Unit)
+      }
+    }
   }
 
   override fun onBind(intent: Intent?): IBinder? {
@@ -333,6 +482,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
       repeatMode = currentRepeatMode,
       equalizer = currentEqualizerState,
       dspSettings = currentDspSettings,
+      unshuffledQueue = resumedUnshuffledTracks.ifEmpty { currentTracks },
     )
   }
 
@@ -779,12 +929,15 @@ class DroidAmpPlaybackService : MediaSessionService() {
     val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
     serviceScope.launch {
       try {
+        persistedHydrationDeferred.await()
         val saved = playbackSessionStore.load()?.sanitized()
         if (saved == null || saved.queue.isEmpty()) {
           future.setException(IllegalStateException("No saved playback queue"))
           return@launch
         }
         currentTracks = saved.queue
+        resumedUnshuffledTracks =
+          if (saved.unshuffledQueue.isNotEmpty()) saved.unshuffledQueue else saved.queue
         currentMediaItems = saved.queue.map(::buildMediaItem)
         val safeIdx = saved.currentIndex.coerceIn(0, saved.queue.lastIndex)
         val safePos = saved.positionMs.coerceAtLeast(0L)
@@ -794,6 +947,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
         future.set(MediaSession.MediaItemsWithStartPosition(currentMediaItems, safeIdx, safePos))
       } catch (t: Throwable) {
         future.setException(t)
+        if (t is CancellationException) throw t
       }
     }
     return future
@@ -893,6 +1047,9 @@ class DroidAmpPlaybackService : MediaSessionService() {
       if (listener != null) {
         listener.onRemoteTransportAction(RemoteTransportAction.PLAY)
       } else {
+        if (playbackState == Player.STATE_IDLE && mediaItemCount > 0) {
+          prepare()
+        }
         super.play()
       }
     }
@@ -1006,6 +1163,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
     ) {
       cancelActiveCrossfade()
       currentTracks = tracks
+      resumedUnshuffledTracks = emptyList()
       currentMediaItems = tracks.map(::buildMediaItem)
       val player = activePlayer()
 
@@ -1031,6 +1189,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
     ) {
       cancelActiveCrossfade()
       currentTracks = tracks
+      resumedUnshuffledTracks = emptyList()
       currentMediaItems = tracks.map(::buildMediaItem)
       val player = activePlayer()
 
@@ -1055,6 +1214,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
       currentIndex: Int,
     ) {
       currentTracks = tracks
+      resumedUnshuffledTracks = emptyList()
       currentMediaItems = tracks.map(::buildMediaItem)
       val player = activePlayer()
 
@@ -1146,6 +1306,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
     }
 
     override fun setRepeatMode(mode: RepeatMode) {
+      hasClientRepeatMode = true
       currentRepeatMode = mode
       val m3Mode = toMedia3RepeatMode(mode)
       player0.repeatMode = m3Mode
@@ -1153,12 +1314,14 @@ class DroidAmpPlaybackService : MediaSessionService() {
     }
 
     override fun setShuffleEnabled(enabled: Boolean) {
+      hasClientShuffle = true
       currentShuffle = enabled
       player0.shuffleModeEnabled = false
       player1.shuffleModeEnabled = false
     }
 
     override fun applyDspSettings(settings: DspSettings) {
+      hasClientDspSettings = true
       currentDspSettings = settings.sanitized()
       chain0.applyDspSettings(currentDspSettings)
       chain1.applyDspSettings(currentDspSettings)
@@ -1170,12 +1333,14 @@ class DroidAmpPlaybackService : MediaSessionService() {
     }
 
     override fun applyEqualizerState(state: EqualizerState) {
+      hasClientEqState = true
       currentEqualizerState = state
       chain0.applyEqualizerState(state)
       chain1.applyEqualizerState(state)
     }
 
     override fun applyParametricEqState(state: ParametricEqState) {
+      hasClientPeqState = true
       currentParametricEqState = state
       chain0.applyParametricEqState(state)
       chain1.applyParametricEqState(state)
@@ -1189,12 +1354,14 @@ class DroidAmpPlaybackService : MediaSessionService() {
     }
 
     override fun applyVolume(volume0To255: Int) {
+      hasClientVolume = true
       currentVolume = volume0To255.coerceIn(PlaybackState.MIN_VOLUME, PlaybackState.MAX_VOLUME)
       chain0.setVolume(currentVolume)
       chain1.setVolume(currentVolume)
     }
 
     override fun applyBalance(balanceMinus127To127: Int) {
+      hasClientBalance = true
       currentBalance = balanceMinus127To127.coerceIn(PlaybackState.MIN_BALANCE, PlaybackState.MAX_BALANCE)
       chain0.setBalance(currentBalance)
       chain1.setBalance(currentBalance)
@@ -1257,6 +1424,7 @@ class DroidAmpPlaybackService : MediaSessionService() {
 
     override fun setHandleAudioBecomingNoisy(enabled: Boolean) {
       runOnMainThread {
+        hasClientHandleNoisy = true
         currentHandleAudioBecomingNoisy = enabled
         player0.setHandleAudioBecomingNoisy(enabled)
         player1.setHandleAudioBecomingNoisy(enabled)
@@ -1265,9 +1433,20 @@ class DroidAmpPlaybackService : MediaSessionService() {
 
     override fun setLowLatencyAudioBuffer(enabled: Boolean) {
       runOnMainThread {
+        hasClientLowLatency = true
         if (currentLowLatencyAudioBuffer == enabled) return@runOnMainThread
         currentLowLatencyAudioBuffer = enabled
         rebuildAudioDecksPreservingPlayback()
+      }
+    }
+
+    override fun refreshMediaNotification() {
+      runOnMainThread {
+        val session = mediaSession ?: return@runOnMainThread
+        val player = activePlayer()
+        if (player.mediaItemCount > 0 && (player.isPlaying || player.playWhenReady)) {
+          this@DroidAmpPlaybackService.onUpdateNotification(session, true)
+        }
       }
     }
   }

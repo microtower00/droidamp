@@ -517,6 +517,7 @@ fun PlaylistEditorView(
           )
           BeveledButton(
             label = "×",
+            contentDescription = "Close jump filter",
             onClick = {
               keyboardController?.hide()
               onToggleJumpFilter()

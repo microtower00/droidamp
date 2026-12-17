@@ -594,6 +594,7 @@ fun LibraryBrowserView(
           )
           BeveledButton(
             label = "✕",
+            contentDescription = "Clear selection",
             onClick = onClearSelection,
             modifier = Modifier.width(38.dp).height(32.dp),
             contentPadding = PaddingValues(0.dp),

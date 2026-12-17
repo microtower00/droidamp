@@ -70,6 +70,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // F-Droid reproducible builds: avoid embedding local git commit/dirty metadata in APK
+            vcsInfo {
+              include = false
+            }
             if (hasReleaseSigning) {
               signingConfig = signingConfigs.getByName("release")
             }

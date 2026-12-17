@@ -63,7 +63,7 @@ A strictly offline, mobile-first Android local music player inspired by late-199
 ## Build, Test & Install
 
 ```bash
-# Run JVM unit tests (260 tests)
+# Run JVM unit tests (272 tests across 57 suites)
 ./gradlew testDebugUnitTest
 
 # Build debug APK
@@ -72,7 +72,7 @@ A strictly offline, mobile-first Android local music player inspired by late-199
 # Install on a connected Android device via USB
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 
-# Run Android instrumented E2E suites (240 tests across Tiers 1–4)
+# Run Android instrumented E2E suites (243 tests across Tiers 1–4)
 ./gradlew connectedDebugAndroidTest
 ```
 
@@ -80,21 +80,22 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 DroidAmp follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH[-alpha.N|-beta.N|-rc.N]`) paired with a strictly monotonic Android `versionCode` in [`app/build.gradle.kts`](app/build.gradle.kts) (see [ADR-025](DECISIONS.md)).
 
-- **Current Release**: `v0.2.0` (`versionCode = 4`) — signed R8-minified APK on [GitHub Releases](https://github.com/microtower00/droidamp/releases) and configured for **F-Droid Reproducible Builds** (see [FDROID.md](FDROID.md)).
+- **Current Release**: `v0.2.0` (`versionCode = 4`) — signed R8-minified APK built locally and staged for [GitHub Releases](https://github.com/microtower00/droidamp/releases) and **F-Droid Reproducible Builds** (GitHub Release push & F-Droid Merge Request pending; see [FDROID.md](FDROID.md) and [FDROID_HANDOFF.md](FDROID_HANDOFF.md)).
 - **Pre-releases (`alpha` / `beta` / `rc`)**: Published under [GitHub Releases](https://github.com/microtower00/droidamp/releases) with a sideloadable APK attached.
 - **v0.2.0 Highlights**: Minimal native lockscreen/notification media controls with seekbar & cold `onPlaybackResumption`, `"Open With"` (`ACTION_VIEW`) support for audio, `.m3u`/`.m3u8`/`.pls`, `.wsz`, and `.eqf`, persistent queue & playback position across process death, 5-second `[UNDO]` protection banner, selective offline backup rules, offline crash/diagnostic export, TalkBack polish, and Gunmetal Rack + Phosphor VFD custom vector app icon.
-- **Verification**: 272 JVM unit tests (`57` suites), `lintRelease` clean (0 errors), 243 Android instrumentation tests across Tiers 1–4 (`Pixel`/AVD), and deterministic unsigned F-Droid payload parity (`diffs: []`).
+- **Verification**: 272 JVM unit tests across 57 suites passed (`testDebugUnitTest`), `./tools/run_benchmarks.sh` passed (30/30 budgets), `lintRelease` clean (0 errors), offline debug/release merged manifest audit passed, deterministic unsigned F-Droid APK payload parity verified against the signed release APK (215 ZIP entries, 0 diffs), and 243 Android instrumentation tests compiled cleanly across Tiers 1–4 (`compileDebugAndroidTestKotlin`; live Pixel/AVD run pending).
 
 ## Documentation
 
 - [DESIGN.md](DESIGN.md) — Product, UX, visual, and technical architecture specification
-- [DECISIONS.md](DECISIONS.md) — Architectural & UX Decision Log (ADR-001 through ADR-025)
+- [DECISIONS.md](DECISIONS.md) — Architectural & UX Decision Log (ADR-001 through ADR-029)
 - [SETTINGS_ROADMAP.md](SETTINGS_ROADMAP.md) — Milestone 6 Settings roadmap (Classic Winamp 1:1 ↔ Mobile-Optimized)
 - [MOTION_ROADMAP.md](MOTION_ROADMAP.md) — Hardware motion language, Motion Lab Quick Wins & deeper craft motion roadmap
 - [BENCHMARKS.md](BENCHMARKS.md) — Permanent performance & power benchmark budgets and measured optimization gains
 - [WORKFLOW.md](WORKFLOW.md) — Agentic development workflow & verification playbook
 - [RETROSPECTIVE_M2_M4.md](RETROSPECTIVE_M2_M4.md) — Milestones 2–4 build & verification retrospective
 - [FDROID.md](FDROID.md) — F-Droid submission metadata & checklist
+- [FDROID_HANDOFF.md](FDROID_HANDOFF.md) — `v0.2.0` release push, signing & F-Droid Merge Request handoff steps
 
 ## License
 

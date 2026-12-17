@@ -93,7 +93,11 @@ class MainActivity : ComponentActivity() {
       CompositionLocalProvider(LocalDroidAmpSkin provides activeSkin) {
         val rackViewModel: DroidAmpViewModel = viewModel(factory = appContainer.viewModelFactory())
         val notificationPermissionLauncher =
-          rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+          rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+              appContainer.audioEngine.refreshMediaNotification()
+            }
+          }
         var hasRequestedNotifPermission by rememberSaveable { mutableStateOf(false) }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

@@ -58,6 +58,7 @@ data class ServiceRuntimeSnapshot(
   val repeatMode: RepeatMode,
   val equalizer: EqualizerState,
   val dspSettings: DspSettings,
+  val unshuffledQueue: List<AudioTrack> = queue,
 )
 
 /**
@@ -135,6 +136,7 @@ interface AudioEngineGateway {
   fun cancelCrossfade()
   fun setHandleAudioBecomingNoisy(enabled: Boolean) {}
   fun setLowLatencyAudioBuffer(enabled: Boolean) {}
+  fun refreshMediaNotification() {}
   fun release() {}
 }
 
@@ -1139,6 +1141,10 @@ class Media3AudioEngineController @JvmOverloads constructor(
     _playbackRecoveryNotice.value = null
   }
 
+  override fun refreshMediaNotification() {
+    gateway.refreshMediaNotification()
+  }
+
   override fun setEqEnabled(enabled: Boolean) {
     equalizerModifiedInSession = true
     var nextEq: EqualizerState? = null
@@ -1757,9 +1763,22 @@ class Media3AudioEngineController @JvmOverloads constructor(
     if (snapshot.status == PlaybackStatus.STOPPED && snapshot.queue.isEmpty()) return
     sessionRecoveredFromRunningService = true
     val recoveredTokens = allocateQueueTokens(snapshot.queue.size)
+    val resolvedUnshuffled =
+      if (snapshot.unshuffledQueue.isNotEmpty()) snapshot.unshuffledQueue else snapshot.queue
+    val resolvedUnshuffledTokens =
+      matchUnshuffledTokens(resolvedUnshuffled, snapshot.queue, recoveredTokens)
     queueTokens = recoveredTokens
-    unshuffledQueue = snapshot.queue
-    unshuffledTokens = recoveredTokens
+    unshuffledQueue = resolvedUnshuffled
+    unshuffledTokens = resolvedUnshuffledTokens
+    val resolvedUiVolume =
+      if (isSystemSyncActive()) {
+        systemAudioBridge.getStreamVolume0To255()
+      } else {
+        if (!coldLaunchResetApplied && !volumeModifiedInSession) {
+          deckInternalVolume = snapshot.volume
+        }
+        snapshot.volume
+      }
     _dspSettings.value = snapshot.dspSettings.sanitized()
     _playbackState.update { current ->
       current.copy(
@@ -1767,7 +1786,7 @@ class Media3AudioEngineController @JvmOverloads constructor(
         queue = snapshot.queue,
         currentIndex = snapshot.currentIndex,
         positionMs = snapshot.positionMs,
-        volume = snapshot.volume,
+        volume = resolvedUiVolume,
         balance = snapshot.balance,
         shuffle = snapshot.shuffle,
         repeatMode = snapshot.repeatMode,
@@ -2426,6 +2445,10 @@ internal class ServiceBindingAudioEngineGateway(
   override fun setLowLatencyAudioBuffer(enabled: Boolean) {
     pendingLowLatencyAudioBuffer = enabled
     serviceDelegate?.setLowLatencyAudioBuffer(enabled)
+  }
+
+  override fun refreshMediaNotification() {
+    serviceDelegate?.refreshMediaNotification()
   }
 
   override fun release() {

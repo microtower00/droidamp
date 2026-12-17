@@ -8,11 +8,19 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackSessionStoreTest {
+
+  @get:Rule
+  val tempFolder = TemporaryFolder()
 
   private class InMemoryByteStoreGateway : ByteStoreGateway {
     val files = LinkedHashMap<String, ByteArray>()
@@ -143,5 +151,19 @@ class PlaybackSessionStoreTest {
     assertEquals(1, updated.currentIndex)
     assertEquals(42_000L, updated.positionMs)
     assertEquals(listOf(track1, track2), updated.unshuffledQueue)
+  }
+
+  @Test
+  fun forDirectorySharesSingletonPerCanonicalPathAndIsolatesDistinctDirs() {
+    val dirA = tempFolder.newFolder("session_a")
+    val dirB = tempFolder.newFolder("session_b")
+    val aliasA = File(dirA, ".")
+
+    val storeA1 = PlaybackSessionStore.forDirectory(dirA)
+    val storeA2 = PlaybackSessionStore.forDirectory(aliasA)
+    val storeB = PlaybackSessionStore.forDirectory(dirB)
+
+    assertSame(storeA1, storeA2)
+    assertNotSame(storeA1, storeB)
   }
 }

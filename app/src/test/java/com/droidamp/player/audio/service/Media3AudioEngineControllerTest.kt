@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.droidamp.player.audio.audiophile.ParametricEqState
 import com.droidamp.player.audio.dsp.ReplayGainMetadata
 import com.droidamp.player.domain.contract.PlaybackRecoveryNotice
 import com.droidamp.player.domain.model.AudioTrack
@@ -24,6 +25,9 @@ import com.droidamp.player.domain.model.TimeDisplayMode
 import com.droidamp.player.domain.model.VisualizerFrame
 import com.droidamp.player.domain.model.VisualizerMode
 import com.droidamp.player.domain.model.WinampEqSpec
+import com.droidamp.player.storage.AppPreferences
+import com.droidamp.player.storage.AudioBufferMode
+import com.droidamp.player.storage.StartupVolumeMode
 import com.droidamp.player.storage.VolumeKeyMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1349,6 +1353,121 @@ class Media3AudioEngineControllerTest {
     assertEquals(63_000L, restored.positionMs)
     assertFalse(gateway.isPlaying)
     assertEquals(1, gateway.currentIndex)
+
+    controller.close()
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun resolveColdPlaybackConfigurationHydratesDspEqPeqRepeatAndVolumeModes() {
+    val eq =
+      EqualizerState(
+        enabled = true,
+        preampDb = -3.0f,
+        bandsDb = ClassicWinampPresets.ROCK.bandsDb,
+        activePresetName = ClassicWinampPresets.ROCK.name,
+      )
+    val peq = ParametricEqState(enabled = true, activeProfileId = "hd650", preampDb = -2.5f)
+    val dsp = DspSettings(gaplessEnabled = false, crossfadeSeconds = 6, limiterEnabled = true)
+    val snapshot =
+      DspPreferencesSnapshot(
+        dspSettings = dsp,
+        equalizer = eq,
+        volume = 142,
+        balance = -18,
+        shuffle = true,
+        repeatMode = RepeatMode.ALL,
+      )
+
+    val syncSystem =
+      resolveColdPlaybackConfiguration(
+        dspSnapshot = snapshot,
+        appPrefs =
+          AppPreferences(
+            volumeKeyMode = VolumeKeyMode.SYNC_SYSTEM,
+            pauseOnDisconnect = false,
+            audioBufferMode = AudioBufferMode.STANDARD,
+          ),
+        parametricEq = peq,
+      )
+    assertEquals(PlaybackState.MAX_VOLUME, syncSystem.volume)
+    assertEquals(eq, syncSystem.equalizer)
+    assertEquals(peq, syncSystem.parametricEq)
+    assertEquals(dsp.sanitized(), syncSystem.dspSettings)
+    assertEquals(-18, syncSystem.balance)
+    assertEquals(RepeatMode.ALL, syncSystem.repeatMode)
+    assertTrue(syncSystem.shuffle)
+    assertFalse(syncSystem.handleAudioBecomingNoisy)
+    assertFalse(syncSystem.lowLatencyAudioBuffer)
+
+    val independentRemember =
+      resolveColdPlaybackConfiguration(
+        dspSnapshot = snapshot,
+        appPrefs =
+          AppPreferences(
+            volumeKeyMode = VolumeKeyMode.INDEPENDENT_DECK,
+            startupVolumeMode = StartupVolumeMode.REMEMBER_LAST,
+          ),
+        parametricEq = peq,
+      )
+    assertEquals(142, independentRemember.volume)
+
+    val independentReset =
+      resolveColdPlaybackConfiguration(
+        dspSnapshot = snapshot,
+        appPrefs =
+          AppPreferences(
+            volumeKeyMode = VolumeKeyMode.INDEPENDENT_DECK,
+            startupVolumeMode = StartupVolumeMode.CLASSIC_80_PERCENT,
+          ),
+        parametricEq = peq,
+      )
+    assertEquals(PlaybackState.DEFAULT_COLD_LAUNCH_VOLUME, independentReset.volume)
+  }
+
+  @Test
+  fun serviceSnapshotRecoveryPreservesUnshuffledOrderAndSystemVolumeSync() = runTest {
+    val storeFile = File(tempFolder.root, "snapshot_recovery.preferences_pb")
+    val prefsStore = createPreferencesStore(storeFile, backgroundScope)
+    val gateway = FakeAudioEngineGateway()
+    val bridge = FakeSystemAudioBridge(supportsSystemVolumeSync = true, initialStreamVolume = 175)
+    val controller =
+      Media3AudioEngineController(
+        gateway = gateway,
+        preferencesStore = prefsStore,
+        scope = backgroundScope,
+        systemAudioBridge = bridge,
+      )
+    runCurrent()
+    controller.awaitInitialHydration()
+
+    val t1 = track("t1", durationMs = 120_000L)
+    val t2 = track("t2", durationMs = 150_000L)
+    gateway.gatewayListener?.onServiceSnapshotRecovered(
+      ServiceRuntimeSnapshot(
+        status = PlaybackStatus.PLAYING,
+        queue = listOf(t2, t1),
+        currentIndex = 0,
+        positionMs = 34_000L,
+        volume = PlaybackState.MAX_VOLUME,
+        balance = 12,
+        shuffle = true,
+        repeatMode = RepeatMode.ALL,
+        equalizer = EqualizerState(enabled = true),
+        dspSettings = DspSettings(crossfadeSeconds = 4),
+        unshuffledQueue = listOf(t1, t2),
+      ),
+    )
+
+    val recovered = controller.playbackState.value
+    assertEquals(PlaybackStatus.PLAYING, recovered.status)
+    assertEquals(175, recovered.volume)
+    assertEquals(listOf(t1, t2), controller.currentUnshuffledQueue())
+
+    // Toggling shuffle OFF should restore unshuffledQueue order rather than staying shuffled
+    controller.toggleShuffle()
+    assertEquals(listOf(t1, t2), controller.playbackState.value.queue)
+    assertEquals(1, controller.playbackState.value.currentIndex)
 
     controller.close()
     advanceUntilIdle()

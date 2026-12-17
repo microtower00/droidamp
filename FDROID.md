@@ -2,7 +2,7 @@
 
 DroidAmp is prepped for **F-Droid Reproducible Builds** under **GPL-3.0-or-later** with:
 - Canonical `LICENSE` in the repository root.
-- `dependenciesInfo { includeInApk = false; includeInBundle = false }` in [`app/build.gradle.kts`](app/build.gradle.kts).
+- `dependenciesInfo { includeInApk = false; includeInBundle = false }` and `buildTypes.release { vcsInfo { include = false } }` in [`app/build.gradle.kts`](app/build.gradle.kts) (excluding Google Play signing-block dependency metadata and local `META-INF/version-control-info.textproto` git metadata for bit-for-bit reproducibility).
 - Deterministic R8 minification & resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) with [`app/proguard-rules.pro`](app/proguard-rules.pro).
 - Conditional upstream release signing (`DROIDAMP_KEYSTORE_PATH` env var or external `~/.config/droidamp-signing/signing.properties`, absent on F-Droid builders so F-Droid builds unsigned and reproduces the upstream GitHub Release APK byte-for-byte via `Binaries:` + `AllowedAPKSigningKeys:`).
 - Strictly offline merged debug & release manifests (zero `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, or `BLUETOOTH*` permissions).

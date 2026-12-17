@@ -129,10 +129,22 @@ class PlaybackSessionStore(
     const val SESSION_FILE_NAME = "active_queue.json"
     private const val SCHEMA_VERSION = 1
 
+    private val sharedInstancesLock = Any()
+    private val sharedInstances = HashMap<String, PlaybackSessionStore>()
+
     fun create(context: Context): PlaybackSessionStore =
-      PlaybackSessionStore(
-        gateway = FileByteStoreGateway { File(context.applicationContext.filesDir, SESSION_DIR_NAME) },
-      )
+      forDirectory(File(context.applicationContext.filesDir, SESSION_DIR_NAME))
+
+    internal fun forDirectory(dir: File): PlaybackSessionStore {
+      val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+      return synchronized(sharedInstancesLock) {
+        sharedInstances.getOrPut(key) {
+          PlaybackSessionStore(
+            gateway = FileByteStoreGateway { dir },
+          )
+        }
+      }
+    }
 
     internal fun encodeJson(snapshot: PlaybackSessionSnapshot): String {
       val clean = snapshot.sanitized()

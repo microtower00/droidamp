@@ -445,7 +445,7 @@ fun SettingsNavRow(
     modifier =
       modifier
         .fillMaxWidth()
-        .clickable {
+        .clickable(role = Role.Button) {
           droidHaptics.performSwitchClick()
           onClick()
         }
@@ -489,6 +489,7 @@ fun SettingsNavRow(
     }
     BeveledButton(
       label = actionLabel,
+      contentDescription = if (actionLabel == ">") "Open $title" else "$title ($actionLabel)",
       onClick = onClick,
       modifier = Modifier.height(26.dp),
       contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
